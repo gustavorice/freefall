@@ -11,7 +11,7 @@ publish.workspace = true
 name = "freefall-windows"
 path = "src/main.rs"
 
-# The app people run: the Drop by the pointer, push to talk, no console, the
+# The app people run: the Drop in its corner, push to talk, no console, the
 # brain packed inside (build.rs).
 [[bin]]
 name = "freefall-app"

@@ -1,8 +1,9 @@
-//! The Drop: Freefall's companion. A small orange drop sits by the pointer
-//! and shows what the agent does (listening, thinking, working, waiting for
-//! you), flies to a spot before the agent acts there, and talks in a bubble
-//! beside it. A port of the macOS app's `BuddyModel`, `Flight` and
-//! `BuddyViews`: the same shape, colours, sizes and timings.
+//! The Drop: Freefall's companion. A small orange drop waits in a corner of
+//! the screen (or, the Mac's way, sits by the pointer) and shows what the
+//! agent does (listening, thinking, working, waiting for you), flies to a
+//! spot before the agent acts there, and talks in a bubble beside it. A
+//! port of the macOS app's `BuddyModel`, `Flight` and `BuddyViews`: the
+//! same shape, colours, sizes and timings.
 //!
 //! Nothing here touches the OS, so it builds and tests anywhere. Positions
 //! are screen pixels, `k` is pixels per point (DPI / 96 on Windows), times
@@ -222,6 +223,9 @@ pub const EN_WORDS: Words = Words {
 
 /// From the pointer to the Drop's tip while it follows.
 const REST: P = P::new(24.0, 20.0);
+/// Waiting at home: from the work area's corner to the body's centre, each
+/// way.
+const HOME_INSET: f64 = 40.0;
 /// From the tip to the body's centre.
 const TIP_TO_CENTER: f64 = 13.0;
 const BREATH_PERIOD: f64 = 3.6;
@@ -464,7 +468,21 @@ pub struct Model {
     last_pointer: P,
     still_since: f64,
     resting: bool,
+    /// Where the tip waits when no request runs (screen pixels); None: it
+    /// follows the pointer.
+    home: Option<P>,
     out: Vec<Out>,
+}
+
+/// Where the tip waits on a monitor (all of it, and `work` without the
+/// taskbar): in the corner by the clock, at the taskbar's far end. Bottom
+/// right with the taskbar at the bottom or right (or hidden), top right
+/// with it at the top, bottom left with it on the left.
+pub fn home_in(work: Rect, all: Rect, k: f64) -> P {
+    let (near, far) = ((HOME_INSET - TIP_TO_CENTER) * k, (HOME_INSET + TIP_TO_CENTER) * k);
+    let x = if work.x > all.x { work.x + near } else { work.right() - far };
+    let y = if work.y > all.y { work.y + near } else { work.bottom() - far };
+    P::new(x, y)
 }
 
 impl Model {
@@ -495,7 +513,34 @@ impl Model {
             last_pointer: pointer,
             still_since: now,
             resting: false,
+            home: None,
             out: Vec::new(),
+        }
+    }
+
+    /// Wait at `home` instead of following the pointer: the Drop leaves it
+    /// only to fly where the agent acts, stays there while the request
+    /// runs, and comes back once it is over. The first call puts it there.
+    pub fn set_home(&mut self, home: P) {
+        if self.home.is_none() {
+            self.pose.tip = home;
+            self.velocity = P::default();
+        }
+        self.home = Some(home);
+    }
+
+    /// Where the Drop heads when it is not flying; None: it stays put.
+    fn spring_target(&self, pointer: P, t: f64) -> Option<P> {
+        if self.hold_until.is_some_and(|h| t < h) {
+            return None;
+        }
+        match self.home {
+            // A new request starts at home; between its steps the Drop
+            // waits where it last acted.
+            Some(home) => {
+                matches!(self.state, State::Idle | State::Listening | State::Done | State::Error).then_some(home)
+            }
+            None => (!matches!(self.state, State::Working | State::Waiting)).then_some(pointer + REST * self.k),
         }
     }
 
@@ -517,6 +562,10 @@ impl Model {
             self.prev_state = self.state;
             self.last_state_change = now;
             self.resting = false;
+            if self.home.is_some() {
+                // Waiting at home no pointer wakes it: a change counts as one.
+                self.still_since = now;
+            }
         }
         self.state = s;
         self.label = text;
@@ -626,7 +675,8 @@ impl Model {
     pub fn advance(&mut self, pointer: P, t: f64) {
         let dt = self.last_advance.map_or(1.0 / 60.0, |l| (t - l).clamp(0.0, 0.05));
         self.last_advance = Some(t);
-        if (pointer - self.last_pointer).len() > 0.5 {
+        // Following the pointer, its moves wake the Drop; at home, its own do.
+        if self.home.is_none() && (pointer - self.last_pointer).len() > 0.5 {
             self.last_pointer = pointer;
             self.still_since = t;
             if self.resting {
@@ -654,14 +704,23 @@ impl Model {
                 p.scale = 1.0;
                 self.ripple = Some((f.end, t));
             }
-        } else if !matches!(self.state, State::Working | State::Waiting) && !self.hold_until.is_some_and(|h| t < h) {
-            // A spring, damped just under critical, toward the pointer.
-            let target = pointer + REST * self.k;
+        } else if let Some(target) = self.spring_target(pointer, t) {
+            // A spring, damped just under critical, toward the pointer or home.
             let (k, damp) = (120.0, 2.0 * 120f64.sqrt() * 0.72);
             let a = (target - p.tip) * k - self.velocity * damp;
             self.velocity = self.velocity + a * dt;
             p.tip = p.tip + self.velocity * dt;
             p.trail.clear();
+        } else if self.home.is_some() {
+            // Held where it last acted: no speed left over for the way home.
+            self.velocity = P::default();
+        }
+        if self.home.is_some() && (p.tip - self.pose.tip).len() > 0.05 {
+            self.still_since = t;
+            if self.resting {
+                self.resting = false;
+                self.breath_from = t;
+            }
         }
         if !self.landing.is_empty() {
             let mut due: Vec<(f64, u64)> = self.landing.iter().copied().filter(|(at, _)| *at <= t).collect();
@@ -1631,6 +1690,75 @@ mod tests {
         m.set(State::Working, 0.0);
         run(&mut m, P::default(), 0.0, 60.0);
         assert!(!m.resting());
+    }
+
+    #[test]
+    fn waiting_at_home_it_leaves_only_to_act_and_comes_back_when_the_request_is_over() {
+        let all = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let home = home_in(Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 }, all, 1.5);
+        assert_eq!(home, P::new(1920.0 - 79.5, 1040.0 - 79.5), "the body 40 points in from the corner");
+        // The clock is at the taskbar's far end, wherever the taskbar is.
+        let top = home_in(Rect { x: 0.0, y: 40.0, w: 1920.0, h: 1040.0 }, all, 1.5);
+        assert_eq!(top, P::new(1920.0 - 79.5, 40.0 + 40.5));
+        let left = home_in(Rect { x: 60.0, y: 0.0, w: 1860.0, h: 1080.0 }, all, 1.5);
+        assert_eq!(left, P::new(60.0 + 40.5, 1080.0 - 79.5));
+        let right = home_in(Rect { x: 0.0, y: 0.0, w: 1860.0, h: 1080.0 }, all, 1.5);
+        assert_eq!(right, P::new(1860.0 - 79.5, 1080.0 - 79.5));
+        let mut m = Model::new(P::new(300.0, 300.0), 1.5, 0.0, EN_WORDS);
+        m.set_home(home);
+        assert_eq!(m.pose.tip, home, "put there at once");
+        // The pointer goes all over the screen: the Drop stays.
+        let mut t = 0.0;
+        for p in [P::new(100.0, 100.0), P::new(900.0, 500.0), P::new(1500.0, 50.0)] {
+            t = run(&mut m, p, t, t + 1.0);
+            assert_eq!(m.pose.tip, home);
+        }
+        // A request: it listens and thinks at home.
+        let pointer = P::new(10.0, 10.0);
+        m.set(State::Listening, t);
+        t = run(&mut m, pointer, t, t + 1.0);
+        m.set(State::Thinking, t);
+        t = run(&mut m, pointer, t, t + 1.0);
+        assert_eq!(m.pose.tip, home);
+        // It flies where the agent acts, and waits there between steps.
+        let spot = P::new(400.0, 300.0);
+        m.set(State::Working, t);
+        m.fly(spot, Some(7), t);
+        t = run(&mut m, pointer, t, t + 1.5);
+        assert_eq!(m.pose.tip, spot);
+        assert_eq!(m.take_out(), vec![Out::Landed(7)]);
+        m.set(State::Thinking, t);
+        t = run(&mut m, pointer, t, t + 2.0);
+        assert_eq!(m.pose.tip, spot, "between steps it stays where it acted");
+        // Over: home again, on the spring.
+        m.set(State::Done, t);
+        t = run(&mut m, pointer, t, t + 3.0);
+        assert!((m.pose.tip - home).len() < 0.5, "{:?}", m.pose.tip);
+        // Then it rests, and the pointer moving does not wake it.
+        t = run(&mut m, pointer, t, t + REST_AFTER + BREATH_PERIOD + 5.0);
+        assert!(m.state == State::Idle && m.resting());
+        for i in 0..120 {
+            t += 1.0 / 60.0;
+            m.advance(P::new(i as f64 * 10.0, 500.0), t);
+        }
+        assert!(m.resting(), "the pointer does not wake it");
+        m.set(State::Listening, t);
+        assert!(!m.resting(), "a request does");
+        // Talking again while it waits where it acted starts a new request:
+        // home first.
+        m.set(State::Working, t);
+        m.fly(spot, None, t);
+        t = run(&mut m, pointer, t, t + 1.5);
+        assert_eq!(m.pose.tip, spot);
+        m.set(State::Listening, t);
+        t = run(&mut m, pointer, t, t + 3.0);
+        assert!((m.pose.tip - home).len() < 0.5, "{:?}", m.pose.tip);
+        // A new home (the taskbar moved) is reached on the spring.
+        m.set(State::Idle, t);
+        m.set_home(top);
+        assert!((m.pose.tip - home).len() < 0.5, "no jump");
+        run(&mut m, pointer, t, t + 3.0);
+        assert!((m.pose.tip - top).len() < 0.5, "{:?}", m.pose.tip);
     }
 
     #[test]

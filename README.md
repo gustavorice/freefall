@@ -370,7 +370,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** The app is macOS 14 or later. On Windows 10 and 11 there is an early app, [`freefall-app.exe`](clients/README.md#the-app): the companion by your pointer, push to talk (hold Ctrl+Space) and an icon by the clock, with the brain packed inside (it needs Python 3.11 or later on the computer); you build it from source, and so far it has been tried under Wine only. The Linux client for X11 sessions ([`clients/linux`](clients/README.md#linux-client)) runs in a terminal next to the brain, in Dry-run and in Background mode, where it acts in one app through accessibility. Wayland is not supported yet.
+**Windows or Linux?** The app is macOS 14 or later. On Windows 10 and 11 there is an early app, [`freefall-app.exe`](clients/README.md#the-app): a companion that waits in the corner by the clock and flies to where the AI acts, push to talk (hold Ctrl+Space) and an icon by the clock for the menu, with the brain packed inside (it needs Python 3.11 or later on the computer); you build it from source, and so far it has been tried under Wine only. The Linux client for X11 sessions ([`clients/linux`](clients/README.md#linux-client)) runs in a terminal next to the brain, in Dry-run and in Background mode, where it acts in one app through accessibility. Wayland is not supported yet.
 
 ## Roadmap
 

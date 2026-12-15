@@ -1,5 +1,5 @@
-//! Freefall for Windows: the Drop by the pointer, push to talk and an icon
-//! by the clock (`win::ui`). A GUI program, so no console window opens with it.
+//! Freefall for Windows: the Drop in the corner by the clock, push to talk
+//! and an icon by the clock (`win::ui`). A GUI program, so no console window opens with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 /// The brain's Python source, packed by build.rs.

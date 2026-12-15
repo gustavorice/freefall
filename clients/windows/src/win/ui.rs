@@ -1,8 +1,9 @@
-//! The app (`freefall-app`): nothing to type in. The Drop sits by the
-//! pointer ([`crate::app::drop`]); hold Ctrl+Space anywhere and speak, let go
-//! to send. While the agent works the Drop shows what it does, flies to each
-//! spot before acting there, and says what the agent says. Esc twice stops
-//! it at any time. An icon by the clock has the mode, Settings and Quit.
+//! The app (`freefall-app`): nothing to type in. The Drop waits in the
+//! corner by the clock ([`crate::app::drop`]); hold Ctrl+Space anywhere and
+//! speak, let go to send. While the agent works the Drop shows what it does,
+//! flies to each spot before acting there, says what the agent says, and
+//! goes back to its corner when the request is over. Esc twice stops it at
+//! any time. An icon by the clock has the mode, Settings and Quit.
 //!
 //! Threads: this one (the windows, the frames, the keys), the worker
 //! ([`crate::app::worker`]: the brain and the session), and the microphone
@@ -22,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::transport::WsTransport;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -171,19 +174,38 @@ fn cursor_showing() -> bool {
 
 /// The monitor at `p`: its handle, work area, and pixels per point.
 fn monitor_at(p: P) -> (isize, Rect, f64) {
+    let (m, work, _, k) = monitor_with_all_at(p);
+    (m, work, k)
+}
+
+/// The monitor at `p`: its handle, work area, all of it, and pixels per
+/// point.
+fn monitor_with_all_at(p: P) -> (isize, Rect, Rect, f64) {
+    let rect = |r: RECT| Rect {
+        x: r.left as f64,
+        y: r.top as f64,
+        w: (r.right - r.left) as f64,
+        h: (r.bottom - r.top) as f64,
+    };
     unsafe {
         let m: HMONITOR = MonitorFromPoint(POINT { x: p.x as i32, y: p.y as i32 }, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let work = if GetMonitorInfoW(m, &mut info).as_bool() {
-            let r = info.rcWork;
-            Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }
+        let (work, all) = if GetMonitorInfoW(m, &mut info).as_bool() {
+            (rect(info.rcWork), rect(info.rcMonitor))
         } else {
-            Rect { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 }
+            let r = Rect { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 };
+            (r, r)
         };
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        (m.0 as isize, work, dx.max(96) as f64 / 96.0)
+        (m.0 as isize, work, all, dx.max(96) as f64 / 96.0)
     }
+}
+
+/// Where the Drop waits: on the main screen, in the corner by the clock.
+fn home() -> P {
+    let (_, work, all, k) = monitor_with_all_at(P::new(0.0, 0.0));
+    drop::home_in(work, all, k)
 }
 
 /// Taskbar, desktop and the like are no app to act in.
@@ -282,6 +304,8 @@ impl App {
             self.screen = monitor_at(tip);
             self.screen_at = now;
             self.model.k = self.screen.2;
+            // The corner moves with the taskbar and the main screen.
+            self.model.set_home(home());
         }
         if let Some(r) = &self.rec {
             self.model.set_mic(r.level());
@@ -710,7 +734,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
-                with(|a| a.model.reduce_motion = reduce_motion());
+                with(|a| {
+                    a.model.reduce_motion = reduce_motion();
+                    // The taskbar may have moved: a new corner.
+                    a.screen_at = -10.0;
+                });
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_DISPLAYCHANGE => {
@@ -876,9 +904,11 @@ fn open(t: &'static Text, pack: &'static [u8]) -> Result<(), String> {
         let _ = GetCursorPos(&mut pointer);
     }
     let at = P::new(pointer.x as f64, pointer.y as f64);
-    let screen = monitor_at(at);
+    let corner = home();
+    let screen = monitor_at(corner);
     let clock = Instant::now();
     let mut model = Model::new(at, screen.2, 0.0, t.drop);
+    model.set_home(corner);
     model.reduce_motion = reduce_motion();
     // Hello: how to talk to it, long enough to be read after a start.
     match talk {

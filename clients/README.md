@@ -37,8 +37,10 @@ or cross-build them on Linux or macOS with `make build-windows-exe` (needs
 ### The app
 
 `freefall-app.exe` has no console and nothing to type in. An orange Drop
-sits by your pointer, and an icon by the clock holds the menu: the mode,
-Settings and Quit.
+waits in the corner by the clock (bottom right, above the taskbar), and an
+icon by the clock holds the menu: the mode, Settings and Quit. The Drop does
+not follow your pointer: it leaves its corner only to fly where the AI acts,
+waits there between steps, and goes back when the request is over.
 
 - Hold Ctrl+Space anywhere and speak; let go to send. If another app holds
   Ctrl+Space, the keys are Ctrl+Shift+Space, and the Drop says so at start.
@@ -70,7 +72,8 @@ Settings and Quit.
   key. Keys go to the Windows Credential Manager, never to a file, and leave
   it only for the brain process the app starts. Voice needs a speech-to-text
   key: Gemini, Groq (both have free keys) or OpenAI. With one of those as
-  the AI, its key does both; with another, the Voice menu picks one.
+  the AI, its key does both; with another (Anthropic, say, which has no
+  speech-to-text), the Voice menu picks one and a second key goes under it.
 - The brain is packed inside the exe. On first use it is unpacked to
   `%LOCALAPPDATA%\Freefall` and its packages are installed with the Python
   on the computer (3.11 or newer, from python.org); that takes a few minutes
@@ -78,8 +81,9 @@ Settings and Quit.
   instead (a developer's setup). Settings are in `%APPDATA%\Freefall\settings.txt`,
   and a crash is written to `%LOCALAPPDATA%\Freefall\app.log`.
 - The Drop is left out of screen captures, its own and other apps', and
-  hides while the pointer is hidden (a video, a game, typing). Still for
-  30 seconds, it rests and is not drawn again until the pointer moves.
+  hides while the pointer is hidden (a video, a game, typing). Thirty
+  seconds after a request it rests, and is not drawn again until the next
+  one.
 
 ### The console program
 
