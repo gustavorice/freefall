@@ -18,7 +18,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use crate::app::voice::{MAX_SECONDS, RATE, level};
+use crate::app::voice::{MAX_SECONDS, MicError, RATE, level};
 
 /// Buffers of 30 ms, eight of them queued: the level moves smoothly and a
 /// slow moment of the thread loses nothing.
@@ -30,32 +30,32 @@ pub struct Recorder {
     level: Arc<AtomicU32>,
     peak: Arc<AtomicU32>,
     full: Arc<AtomicBool>,
-    thread: Option<JoinHandle<Result<Vec<i16>, String>>>,
+    thread: Option<JoinHandle<Result<Vec<i16>, MicError>>>,
 }
 
 impl Recorder {
     /// Open the default microphone and start recording. Fails when there
     /// is none, or Windows does not let this app use it.
-    pub fn start() -> Result<Recorder, String> {
+    pub fn start() -> Result<Recorder, MicError> {
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
         let peak = Arc::new(AtomicU32::new(0));
         let full = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), MicError>>();
         let (s, l, p, f) = (stop.clone(), level.clone(), peak.clone(), full.clone());
         #[cfg(feature = "e2e-fixture")]
         if let Some(path) = std::env::var_os("FREEFALL_MIC_WAV") {
             let thread = std::thread::Builder::new()
                 .name("freefall-mic".into())
                 .spawn(move || play(std::path::PathBuf::from(path), s, l, p, f, ready_tx))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| MicError::Other(e.to_string()))?;
             let _ = ready_rx.recv();
             return Ok(Recorder { stop, level, peak, full, thread: Some(thread) });
         }
         let thread = std::thread::Builder::new()
             .name("freefall-mic".into())
             .spawn(move || record(s, l, p, f, ready_tx))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| MicError::Other(e.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(())) => Ok(Recorder { stop, level, peak, full, thread: Some(thread) }),
             Ok(Err(e)) => {
@@ -64,7 +64,7 @@ impl Recorder {
             }
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                Err("the microphone did not start".into())
+                Err(MicError::Other("it did not start".into()))
             }
         }
     }
@@ -85,11 +85,11 @@ impl Recorder {
     }
 
     /// Stop and take what was recorded.
-    pub fn finish(mut self) -> Result<Vec<i16>, String> {
+    pub fn finish(mut self) -> Result<Vec<i16>, MicError> {
         self.stop.store(true, Ordering::SeqCst);
         match self.thread.take().map(|t| t.join()) {
             Some(Ok(r)) => r,
-            _ => Err("the microphone stopped".into()),
+            _ => Err(MicError::Other("it stopped".into())),
         }
     }
 }
@@ -107,16 +107,6 @@ fn store(a: &AtomicU32, v: f64) {
     a.store((v as f32).to_bits(), Ordering::Relaxed);
 }
 
-fn mm_error(what: &str, code: u32) -> String {
-    match code {
-        2 => format!("{what}: no microphone (MMSYSERR_BADDEVICEID)"),
-        4 => format!("{what}: the microphone is in use (MMSYSERR_ALLOCATED)"),
-        6 => format!("{what}: no microphone driver (MMSYSERR_NODRIVER)"),
-        32 => format!("{what}: the microphone cannot record 24 kHz (WAVERR_BADFORMAT)"),
-        _ => format!("{what}: error {code}"),
-    }
-}
-
 /// The recording thread: open, queue the buffers, collect them in order
 /// until told to stop, then hand back every sample.
 fn record(
@@ -124,12 +114,12 @@ fn record(
     now: Arc<AtomicU32>,
     peak: Arc<AtomicU32>,
     full: Arc<AtomicBool>,
-    ready: std::sync::mpsc::Sender<Result<(), String>>,
-) -> Result<Vec<i16>, String> {
+    ready: std::sync::mpsc::Sender<Result<(), MicError>>,
+) -> Result<Vec<i16>, MicError> {
     let event: HANDLE = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
         Ok(e) => e,
         Err(e) => {
-            let e = format!("event: {e}");
+            let e = MicError::Other(format!("event: {e}"));
             let _ = ready.send(Err(e.clone()));
             return Err(e);
         }
@@ -149,7 +139,7 @@ fn record(
         unsafe {
             let _ = CloseHandle(event);
         }
-        let e = mm_error("waveInOpen", code);
+        let e = MicError::from_mm("waveInOpen", code);
         let _ = ready.send(Err(e.clone()));
         return Err(e);
     }
@@ -165,12 +155,12 @@ fn record(
         let p = &mut headers[i] as *mut WAVEHDR;
         let code = unsafe { waveInPrepareHeader(wave, p, hdr_size) };
         if code != 0 {
-            failed = Some(mm_error("waveInPrepareHeader", code));
+            failed = Some(MicError::from_mm("waveInPrepareHeader", code));
             break;
         }
         let code = unsafe { waveInAddBuffer(wave, p, hdr_size) };
         if code != 0 {
-            failed = Some(mm_error("waveInAddBuffer", code));
+            failed = Some(MicError::from_mm("waveInAddBuffer", code));
             break;
         }
         queue.push_back(i);
@@ -178,7 +168,7 @@ fn record(
     if failed.is_none() {
         let code = unsafe { waveInStart(wave) };
         if code != 0 {
-            failed = Some(mm_error("waveInStart", code));
+            failed = Some(MicError::from_mm("waveInStart", code));
         }
     }
     if let Some(e) = failed {
@@ -253,9 +243,9 @@ fn play(
     now: Arc<AtomicU32>,
     peak: Arc<AtomicU32>,
     full: Arc<AtomicBool>,
-    ready: std::sync::mpsc::Sender<Result<(), String>>,
-) -> Result<Vec<i16>, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    ready: std::sync::mpsc::Sender<Result<(), MicError>>,
+) -> Result<Vec<i16>, MicError> {
+    let bytes = std::fs::read(&path).map_err(|e| MicError::Other(format!("{}: {e}", path.display())))?;
     let pcm: Vec<i16> = bytes.get(44..).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     let _ = ready.send(Ok(()));
     let mut out = Vec::new();

@@ -2,6 +2,7 @@
 //! language picks one. `{}` marks where a value goes ([`fill`]).
 
 use super::drop::Words;
+use super::voice::MicError;
 
 pub struct Text {
     /// The companion's pill and confirmation.
@@ -13,7 +14,9 @@ pub struct Text {
     pub hint_stop: &'static str,
     pub hotkey_taken: &'static str,
     pub hotkey_none: &'static str,
-    pub no_mic: &'static str,
+    pub mic_missing: &'static str,
+    pub mic_busy: &'static str,
+    pub mic_failed: &'static str,
     pub no_voice: &'static str,
     pub too_short: &'static str,
     pub silent: &'static str,
@@ -86,10 +89,12 @@ pub const EN: Text = Text {
     hint_stop: "Esc twice stops it at any time",
     hotkey_taken: "Another program uses Ctrl+Space, so hold Ctrl+Shift+Space to talk to me.",
     hotkey_none: "Other programs use Ctrl+Space and Ctrl+Shift+Space: close them and start Freefall again.",
-    no_mic: "I cannot open the microphone ({}). Check Windows Settings > Privacy > Microphone.",
+    mic_missing: "No microphone I can use. Plug one in, or allow it in Windows Settings > Privacy > Microphone.",
+    mic_busy: "Another app is using the microphone. Close it and try again.",
+    mic_failed: "I cannot use the microphone ({}).",
     no_voice: "To talk to me, save a free Gemini or Groq key in Settings: it turns your voice into text.",
     too_short: "Keep the keys down while you speak, then let go.",
-    silent: "I heard nothing. Is the microphone on?",
+    silent: "I heard nothing. Is the microphone on, and allowed in Privacy > Microphone?",
     not_heard: "I did not catch that. Hold Ctrl+Space and say it again.",
     voice_failed: "I could not turn your voice into text. Check the voice key in Settings.",
     already_running: "Freefall is already running: the drop by your pointer, the icon by the clock.",
@@ -171,10 +176,12 @@ pub const PT: Text = Text {
     hint_stop: "Esc duas vezes para a qualquer momento",
     hotkey_taken: "Outro programa usa Ctrl+Espaço, então segure Ctrl+Shift+Espaço para falar comigo.",
     hotkey_none: "Outros programas usam Ctrl+Espaço e Ctrl+Shift+Espaço: feche-os e abra o Freefall de novo.",
-    no_mic: "Não consegui abrir o microfone ({}). Veja Configurações do Windows > Privacidade > Microfone.",
+    mic_missing: "Não achei um microfone que eu possa usar. Conecte um ou permita em Configurações > Privacidade > Microfone.",
+    mic_busy: "Outro app está usando o microfone. Feche-o e tente de novo.",
+    mic_failed: "Não consegui usar o microfone ({}).",
     no_voice: "Para falar comigo, salve uma chave grátis do Gemini ou do Groq em Ajustes: ela transforma sua voz em texto.",
     too_short: "Mantenha as teclas apertadas enquanto fala e depois solte.",
-    silent: "Não ouvi nada. O microfone está ligado?",
+    silent: "Não ouvi nada. O microfone está ligado e permitido em Privacidade > Microfone?",
     not_heard: "Não entendi. Segure Ctrl+Espaço e fale de novo.",
     voice_failed: "Não consegui transformar sua voz em texto. Confira a chave da voz em Ajustes.",
     already_running: "O Freefall já está aberto: a gota fica junto do cursor e o ícone perto do relógio.",
@@ -273,6 +280,15 @@ impl Text {
     }
 
     /// A brain `error` event in words.
+    /// Why it cannot listen, in a few words.
+    pub fn mic_error(&self, e: &MicError) -> String {
+        match e {
+            MicError::Missing => self.mic_missing.to_string(),
+            MicError::Busy => self.mic_busy.to_string(),
+            MicError::Other(why) => fill(self.mic_failed, &[why]),
+        }
+    }
+
     pub fn brain_error(&self, code: &str, message: &str) -> String {
         match code {
             "dry_run_only" => self.demo_dry_run.into(),
@@ -302,5 +318,7 @@ mod tests {
         assert_eq!(PT.brain_error("audio_empty", "Heard nothing"), PT.not_heard);
         assert_eq!(PT.brain_error("instant", "it did not run"), "it did not run");
         assert!(PT.drop.in_s.contains("{}") && EN.drop.in_s.contains("{}"));
+        assert_eq!(PT.mic_error(&MicError::Busy), PT.mic_busy);
+        assert_eq!(EN.mic_error(&MicError::Other("waveInStart: error 7".into())), "I cannot use the microphone (waveInStart: error 7).");
     }
 }

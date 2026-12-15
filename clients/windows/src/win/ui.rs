@@ -56,7 +56,7 @@ use super::{cred, drive, hooks, job, proc};
 use crate::app::brain::Launcher;
 use crate::app::drop::{self, Button, Model, Out, P, Rect, State, Style};
 use crate::app::settings::Settings;
-use crate::app::text::{self, Text, fill};
+use crate::app::text::{self, Text};
 use crate::app::voice::{self, Empty};
 use crate::app::worker::{self, Ask, Cmd, Ev, Fly, Input, Outcome, Parts};
 
@@ -443,7 +443,7 @@ fn talk_start() {
         }
         Err(e) => {
             with(|a| {
-                let why = fill(a.t.no_mic, &[&e]);
+                let why = a.t.mic_error(&e);
                 a.fail(&why);
             });
         }
@@ -464,7 +464,7 @@ fn talk_end(send: bool) {
         }
         match result {
             Err(e) => {
-                a.fail(&fill(t.no_mic, &[&e]));
+                a.fail(&t.mic_error(&e));
                 None
             }
             Ok(samples) => match voice::judge(samples.len(), peak) {

@@ -42,6 +42,29 @@ pub fn level(block: &[i16]) -> f64 {
     ((20.0 * rms.log10() + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
+/// Why the microphone could not record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MicError {
+    /// No microphone, or none this app may use.
+    Missing,
+    /// Another app holds it.
+    Busy,
+    /// Anything else, as the system put it.
+    Other(String),
+}
+
+impl MicError {
+    /// From a waveIn result; `what` names the call that failed.
+    pub fn from_mm(what: &str, code: u32) -> MicError {
+        match code {
+            2 | 6 => MicError::Missing, // MMSYSERR_BADDEVICEID, MMSYSERR_NODRIVER
+            4 => MicError::Busy,        // MMSYSERR_ALLOCATED
+            32 => MicError::Other(format!("{what}: 24 kHz mono is not offered")),
+            _ => MicError::Other(format!("{what}: error {code}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +80,13 @@ mod tests {
         assert_eq!(judge(RATE as usize, speech), Ok(()));
         assert_eq!(judge(RATE as usize / 10, speech), Err(Empty::TooShort));
         assert_eq!(judge(RATE as usize * 3, 0.01), Err(Empty::Silent));
+    }
+
+    #[test]
+    fn a_missing_or_busy_microphone_is_named_and_the_rest_keeps_its_code() {
+        assert_eq!(MicError::from_mm("waveInOpen", 2), MicError::Missing);
+        assert_eq!(MicError::from_mm("waveInOpen", 6), MicError::Missing);
+        assert_eq!(MicError::from_mm("waveInOpen", 4), MicError::Busy);
+        assert_eq!(MicError::from_mm("waveInStart", 7), MicError::Other("waveInStart: error 7".into()));
     }
 }
