@@ -41,7 +41,7 @@ use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, Wi
 use freefall_client_core::protocol::DisplayInfo;
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
-use crate::image::{self, PixelFormat, Rect, Rgb};
+use freefall_client_core::image::{self, PixelFormat, Rect, Rgb};
 use crate::proc::{self, ProcProbe};
 
 /// How long a new or resized window must keep its size before it is captured.

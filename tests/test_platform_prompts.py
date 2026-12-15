@@ -1,5 +1,6 @@
-"""The planner prompt for Linux clients: Linux words, and only the commands
-the Linux client can do (it acts through accessibility, without the pointer)."""
+"""The planner prompt for Linux and Windows clients: their OS's words, and
+only the commands those clients can do (they act through accessibility,
+without the pointer)."""
 import pytest
 
 from freefall.brain.prompt import GUIDE_PROMPT, POINT_PROMPT, SYSTEM_PROMPT, platform_of, system_prompt
@@ -9,7 +10,9 @@ from freefall.commands import NORM1000, PIXELS, parse_all
 def test_the_client_name_says_the_platform():
     assert platform_of("freefall-linux/0.1") == "linux"
     assert platform_of(" Freefall-Linux /2.0") == "linux"
-    for other in ("Freefall.app/0.2", "freefall-windows/0.1", "freefall-linuxish/1", "", None, 7):
+    assert platform_of("freefall-windows/0.1") == "windows"
+    assert platform_of("Freefall-Windows") == "windows"
+    for other in ("Freefall.app/0.2", "freefall-linuxish/1", "freefall-windows-x/1", "", None, 7):
         assert platform_of(other) == "macos"
 
 
@@ -25,19 +28,28 @@ def test_the_macos_prompt_is_unchanged(space, pointer, elements):
 
 
 @pytest.mark.parametrize("space", [PIXELS, NORM1000])
-def test_the_linux_prompt_offers_only_what_the_client_does(space):
-    linux = system_prompt(space, pointer=True, elements=True, platform="linux")
-    assert "operates a Linux computer" in linux
-    for mac in ("macOS", "Mac", "cmd", "Spotlight", "option"):
-        assert mac not in linux
-    # Refused by the Linux client: never offered.
+@pytest.mark.parametrize("platform, os_name", [("linux", "Linux"), ("windows", "Windows")])
+def test_the_accessibility_prompts_offer_only_what_the_client_does(space, platform, os_name):
+    prompt = system_prompt(space, pointer=True, elements=True, platform=platform)
+    assert f"operates a {os_name} computer" in prompt
+    for other in ("macOS", "Mac", "cmd", "Spotlight", "option", "Linux" if platform == "windows" else "Windows"):
+        assert other not in prompt
+    # Refused by these clients: never offered.
     for refused in ("\nmove X Y", "\ndouble X Y", "\ndrag X1", "\nscroll X Y", "\nhold ", "[left|right|middle]",
                     "\\n for newline", "right click, drag or scroll"):
-        assert refused not in linux
+        assert refused not in prompt
     for offered in ("\nclick X Y ", '\ntype "text"', "\npress return ", "\ninspect X Y W H", "\nwait MS",
                     '\ndone "summary"', "\npress #N", '\ntype #N "text"', '\npoint "Click'):
-        assert offered in linux
-    assert ("0-1000 grid" in linux) == (space == NORM1000)
+        assert offered in prompt
+    assert ("0-1000 grid" in prompt) == (space == NORM1000)
+
+
+def test_the_windows_prompt_is_the_linux_one_in_windows_words():
+    linux = system_prompt(pointer=True, elements=True, platform="linux")
+    windows = system_prompt(pointer=True, elements=True, platform="windows")
+    assert "ribbon" in windows and "header bar" not in windows
+    assert len(windows.splitlines()) == len(linux.splitlines())
+    assert system_prompt(platform="unknown") == system_prompt()
 
 
 def test_the_linux_examples_parse():
@@ -45,7 +57,8 @@ def test_the_linux_examples_parse():
     assert [c.verb for c in lines] == ["click", "type", "press", "wait", "done"]
 
 
-def test_the_linux_guide_prompt_says_computer():
-    guide = system_prompt(guide=True, elements=True, platform="linux")
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_the_guide_prompt_says_computer(platform):
+    guide = system_prompt(guide=True, elements=True, platform=platform)
     assert "on their computer" in guide and "Mac" not in guide
     assert guide.replace("on their computer", "on their Mac") == system_prompt(guide=True, elements=True)

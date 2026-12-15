@@ -80,18 +80,23 @@ The brain stays Python and ships inside each installer.
 
 ## Help wanted: first tasks
 
-Windows, in order:
+Windows, in order (what works and its limits are in `README.md`):
 
-1. Process identity (OpenProcess plus GetProcessTimes) and the top-level
-   window list (visible, not cloaked).
-2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
-   per target window for Private mode, D3D11 readback, JPEG.
-3. Accessibility with UI Automation on the target's windows, one cache
-   request, then `uia::to_ax`.
-4. Act without the pointer: InvokePattern, ValuePattern, SetFocus.
-5. Drive mode only: `keys::records` to SendInput, refused while the user holds
-   a modifier; low-level hooks for Esc twice and user takeover.
-6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+1. Done: process identity (OpenProcess plus GetProcessTimes) and the
+   top-level window list (visible, not cloaked).
+2. Done with GDI: BitBlt of the monitor for full screen; for Private mode
+   each target window draws itself (PrintWindow with its DWM content),
+   composited and masked. Next: Windows.Graphics.Capture, one item per
+   target window, for apps PrintWindow cannot draw.
+3. Done: accessibility with UI Automation on the target's windows, one cache
+   request per window, then `uia::to_ax`.
+4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
+   ExpandCollapse and ValuePattern, the default button for return. Focus is
+   virtual: SetFocus would raise the window and take the user's keyboard.
+5. Done: low-level hooks for Esc twice and user takeover. Drive mode only:
+   `keys::records` to SendInput, refused while the user holds a modifier.
+6. Done: a Win32 fixture app with an end-to-end test, in CI. Next: an MSI
+   with the brain.
 
 Linux, in order (X11 works: what it does and its limits are in
 `README.md`):

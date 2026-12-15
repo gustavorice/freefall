@@ -48,6 +48,85 @@ pub fn role(control_type: i32) -> &'static str {
     }
 }
 
+/// Roles a click or `press #N` presses (Invoke, Toggle, SelectionItem,
+/// ExpandCollapse, or the MSAA default action). Text, images, groups and
+/// windows are not: a click on them presses the nearest pressable ancestor.
+pub fn pressable(role: &str) -> bool {
+    matches!(role, "button" | "link" | "tab" | "menuitem" | "cell" | "row" | "checkbox" | "radio" | "combobox")
+}
+
+/// How a press acts: a UI Automation pattern, or the MSAA default action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressWith {
+    Invoke,
+    Toggle,
+    Select,
+    Expand,
+    DefaultAction,
+}
+
+/// The order a press tries, as a click on that role acts: a row, cell, tab
+/// or radio button is selected (Invoke on a row would open it, as a double
+/// click does), a box toggled, a combo box opened, anything else invoked.
+/// The MSAA default action comes last.
+pub fn press_order(role: &str) -> [PressWith; 5] {
+    use PressWith::*;
+    match role {
+        "row" | "cell" | "tab" | "radio" => [Select, Invoke, Toggle, Expand, DefaultAction],
+        "checkbox" => [Toggle, Invoke, Select, Expand, DefaultAction],
+        "combobox" => [Expand, Invoke, Toggle, Select, DefaultAction],
+        _ => [Invoke, Toggle, Select, Expand, DefaultAction],
+    }
+}
+
+/// MSAA STATE_SYSTEM_DEFAULT: the button Return presses in its window.
+pub const STATE_SYSTEM_DEFAULT: u32 = 0x100;
+
+/// A screen RECT (left, top, right, bottom) as `[x, y, w, h]`.
+pub fn xywh(left: i32, top: i32, right: i32, bottom: i32) -> [i32; 4] {
+    [left, top, right.saturating_sub(left), bottom.saturating_sub(top)]
+}
+
+/// One element for hit testing: its screen rect, and its parent's index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitNode {
+    pub rect: [i32; 4],
+    pub parent: Option<usize>,
+}
+
+fn holds(r: [i32; 4], x: i32, y: i32) -> bool {
+    r[2] > 0 && r[3] > 0 && x >= r[0] && y >= r[1] && x - r[0] < r[2] && y - r[1] < r[3]
+}
+
+/// The element under `(x, y)` and then its ancestors, nearest first. An
+/// element counts only when it and all its ancestors hold the point; of
+/// those the deepest wins, the smallest when siblings overlap. Parents come
+/// before their children in `nodes`.
+pub fn hit_chain(nodes: &[HitNode], x: i32, y: i32) -> Vec<usize> {
+    let mut depth: Vec<Option<usize>> = vec![None; nodes.len()];
+    let mut best: Option<(usize, i64, usize)> = None;
+    for (i, n) in nodes.iter().enumerate() {
+        let parent_depth = match n.parent {
+            None => Some(0),
+            Some(p) if p < i => depth[p].map(|d| d + 1),
+            Some(_) => None,
+        };
+        let Some(d) = parent_depth.filter(|_| holds(n.rect, x, y)) else { continue };
+        depth[i] = Some(d);
+        let area = n.rect[2] as i64 * n.rect[3] as i64;
+        if best.is_none_or(|(bd, ba, _)| d > bd || (d == bd && area <= ba)) {
+            best = Some((d, area, i));
+        }
+    }
+    let mut chain = Vec::new();
+    let mut at = best.map(|b| b.2);
+    while let Some(i) = at {
+        chain.push(i);
+        at = nodes[i].parent;
+    }
+    chain
+}
+
 /// The UIA properties the backend caches for each element.
 #[derive(Debug, Clone, Default)]
 pub struct UiaElement {
@@ -118,5 +197,32 @@ mod tests {
         assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
+        assert!(pressable("button") && pressable("checkbox") && !pressable("text") && !pressable("window") && !pressable("field"));
+        assert_eq!(press_order("button")[0], PressWith::Invoke);
+        assert_eq!(press_order("row")[..2], [PressWith::Select, PressWith::Invoke]);
+        assert_eq!(press_order("checkbox")[0], PressWith::Toggle);
+        assert_eq!(press_order("combobox")[0], PressWith::Expand);
+        for role in ["button", "row", "checkbox", "combobox", "link"] {
+            assert_eq!(press_order(role)[4], PressWith::DefaultAction);
+        }
+    }
+
+    #[test]
+    fn a_point_hits_the_deepest_smallest_element() {
+        let n = |rect, parent| HitNode { rect, parent };
+        let nodes = [
+            n([0, 0, 400, 300], None),        // 0 window
+            n([10, 10, 200, 100], Some(0)),   // 1 pane
+            n([20, 20, 80, 30], Some(1)),     // 2 button
+            n([25, 25, 20, 10], Some(2)),     // 3 text in the button
+            n([0, 0, 400, 300], Some(0)),     // 4 a big overlay sibling of the pane
+            n([500, 500, 10, 10], Some(0)),   // 5 outside its window
+            n([26, 26, 5, 5], Some(5)),       // 6 inside the point, but its parent is not
+        ];
+        assert_eq!(hit_chain(&nodes, 30, 28), vec![3, 2, 1, 0]);
+        assert_eq!(hit_chain(&nodes, 60, 45), vec![2, 1, 0]);
+        assert_eq!(hit_chain(&nodes, 300, 200), vec![4, 0]);
+        assert_eq!(hit_chain(&nodes, 401, 10), Vec::<usize>::new());
+        assert_eq!(xywh(10, 20, 110, 70), [10, 20, 100, 50]);
     }
 }

@@ -1,7 +1,7 @@
-//! Screen pixels to the JPEG frames the brain gets: X11 ZPixmap rows to RGB,
-//! windows painted onto a black canvas (Private mode), masking, a box-filter
-//! downscale to the long-edge cap, and JPEG. Pure, so it runs and is tested
-//! on every OS.
+//! Screen pixels to the JPEG frames the brain gets: 32-bit rows (X11
+//! ZPixmaps, Windows DIB sections) to RGB, windows painted onto a black canvas
+//! (Private mode), masking, a box-filter downscale to the long-edge cap, and
+//! JPEG. Pure, so it runs and is tested on every OS.
 
 /// The other clients' defaults: long edge at most 1280 px, JPEG quality 70.
 pub const MAX_EDGE: u32 = 1280;

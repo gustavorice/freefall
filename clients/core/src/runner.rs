@@ -1,15 +1,15 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-linux [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                [--mode dry-run|background] [--private NAME] [--seconds N]
+//! freefall-linux|freefall-windows [--fake] [--brain ws://127.0.0.1:8765/v1/session]
+//!     [--text "..."] [--mode dry-run|background] [--private NAME] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used (Linux on
-//! X11; the Windows backends are not built yet). Drive mode needs the app's
-//! consent flow, so this headless runner refuses it.
+//! X11; Windows 10 and 11). Drive mode needs the app's consent flow, so this
+//! headless runner refuses it.
 //! `--private NAME` binds the session to one running app instance, which the
 //! capture backend looks up (`pid:N`, or a name it matches). Modes other than
 //! dry-run need a monitor that listens for Esc twice. A headless client

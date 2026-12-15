@@ -28,6 +28,26 @@ jpeg-encoder = "=0.6.1"
 # D-Bus (AT-SPI) is a small synchronous client in clients/linux/src/dbus.rs
 # instead of zbus, which would add an async runtime and about 90 crates.
 x11rb = { version = "=0.14.0", default-features = false, features = ["randr", "res", "composite", "xinput"] }
+# Win32 and UI Automation (COM) for the Windows client: Microsoft's own
+# bindings. No default features, so no proc macros; only the API families the
+# client calls. Hand-written COM vtables for IUIAutomation would be the
+# alternative, and one wrong slot calls the wrong method.
+windows = { version = "=0.101.0", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 lto = true

@@ -2,12 +2,15 @@
 //!
 //! Everything here is OS-neutral and runs on any machine: the wire protocol,
 //! the session, the command grammar and event planning, the safety and
-//! privacy rules, and fake OS backends. The `freefall-windows` and
+//! privacy rules, screen pixels to JPEG frames, background-mode gestures,
+//! and fake OS backends. The `freefall-windows` and
 //! `freefall-linux` crates add the real capture, accessibility and input
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod background;
 pub mod fakes;
+pub mod image;
 pub mod lines;
 pub mod media;
 pub mod plan;

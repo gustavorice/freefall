@@ -60,7 +60,7 @@ class BrainConfig:
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
     guide: bool = False
-    # The OS the planner operates: "macos" or "linux" (prompt.platform_of).
+    # The OS the planner operates: "macos", "linux" or "windows" (prompt.platform_of).
     platform: str = "macos"
 
 

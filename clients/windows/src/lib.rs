@@ -1,26 +1,42 @@
 //! Freefall client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `freefall-client-core`. This crate adds the Windows backends ([`win`],
+//! Windows only):
 //!
-//! - capture: Windows.Graphics.Capture. Full screen: one monitor item.
-//!   Private mode: one item per top-level window of the bound process
-//!   (pid plus creation time), composited and masked; no window, no frame.
-//! - accessibility: UI Automation, scoped to the target's windows ([`uia`]).
-//! - input: UIA patterns (Invoke, Value, Focus) on the target in background
-//!   mode, without the pointer; SendInput ([`keys`]) only in drive mode.
+//! - capture: GDI. Full screen: a BitBlt of the monitor. Private mode: each
+//!   top-level window of the bound process (pid plus creation time) draws
+//!   itself (PrintWindow), composited and masked; another app's window never
+//!   shows. No window, no frame.
+//! - accessibility: UI Automation, scoped to the target's windows, one cache
+//!   request per window ([`uia`] maps the elements).
+//! - input: background mode acts through UI Automation patterns (Invoke,
+//!   Value, Toggle, ...) on the target, without the pointer or the keyboard
+//!   focus. Drive mode (SendInput, [`keys`]) needs the app's consent flow,
+//!   which the headless client does not have.
+//! - Esc twice: low-level keyboard and mouse hooks.
 //!
-//! The real backends are not built yet: [`real_backends`] says so, and the
-//! binary runs with `--fake` until they are.
+//! Wherever it can, the code is pure and tested on any OS: [`target`] picks
+//! the app `--private NAME` means, [`uia`] maps elements and hit tests,
+//! [`keys`] maps keys for drive mode.
 
 pub mod keys;
+pub mod target;
 pub mod uia;
+#[cfg(windows)]
+pub mod win;
 
 use freefall_client_core::backend::Backends;
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 
-/// The Windows backends. Not built yet: the Windows client's first task.
+/// The real Windows backends.
+#[cfg(windows)]
 pub fn real_backends() -> Result<Backends, String> {
-    Err("the real Windows backends are not built yet; run with --fake".into())
+    win::real_backends()
+}
+
+#[cfg(not(windows))]
+pub fn real_backends() -> Result<Backends, String> {
+    Err("the Windows backends run on Windows only; run with --fake".into())
 }

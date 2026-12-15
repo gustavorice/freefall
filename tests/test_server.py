@@ -202,8 +202,8 @@ def test_stale_replans(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("name, words", [("freefall-linux/0.1", "a Linux computer"), ("Freefall.app/0.2", "a macOS computer"),
-                                          (None, "a macOS computer")])
+@pytest.mark.parametrize("name, words", [("freefall-linux/0.1", "a Linux computer"), ("freefall-windows/0.1", "a Windows computer"),
+                                          ("Freefall.app/0.2", "a macOS computer"), (None, "a macOS computer")])
 def test_the_client_name_picks_the_planner_prompt(monkeypatch, name, words):
     seen = []
 
@@ -219,7 +219,7 @@ def test_the_client_name_picks_the_planner_prompt(monkeypatch, name, words):
             await send(ws, "input.text.append", text="test")
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             await until(ws, "task.updated", state="done")
-            assert s.platform == ("linux" if name and "linux" in name else "macos")
+            assert s.platform == ({"freefall-linux/0.1": "linux", "freefall-windows/0.1": "windows"}.get(name or "", "macos"))
 
     asyncio.run(run())
     assert seen and seen[0].role == "system" and f"operates {words}" in seen[0].content

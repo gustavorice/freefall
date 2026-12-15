@@ -27,7 +27,7 @@ use freefall_client_core::privacy::{CapturePlan, CaptureScope, TargetBinding, el
 use freefall_client_core::protocol::{AxElement, Mode};
 use freefall_client_core::safety::UserEventKind;
 use freefall_linux::a11y::{Atspi, AtspiAx, AtspiInput};
-use freefall_linux::image::Rect;
+use freefall_client_core::image::Rect;
 use freefall_linux::x11::{InputMonitor, TopLevel, X11};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -230,7 +230,7 @@ fn check_private(x: &mut X11, target: TargetBinding, red: u32, own: bool) {
     let plan = private_plan(x, target);
     let (rx, ry) = (plan.region[0] as i64, plan.region[1] as i64);
     // Share of black and of light pixels in `r` (global pixels).
-    let shares = |c: &freefall_linux::image::Rgb, r: Rect| {
+    let shares = |c: &freefall_client_core::image::Rgb, r: Rect| {
         let (mut black, mut light, mut all) = (0, 0, 0);
         for y in r[1]..r[1] + r[3] {
             for x in r[0]..r[0] + r[2] {

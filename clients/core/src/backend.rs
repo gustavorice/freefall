@@ -25,7 +25,7 @@ pub trait Capture {
     fn windows(&self) -> Vec<WindowInfo>;
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set,
     /// and in Private mode only pixels of `plan.owner`'s own windows.
-    /// Windows: Windows.Graphics.Capture (per window in Private mode).
+    /// Windows: GDI (each window draws itself in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
     /// The running app instance `name` stands for (`pid:N`, or a name the

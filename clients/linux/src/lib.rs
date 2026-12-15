@@ -21,7 +21,6 @@ pub mod a11y;
 pub mod atspi;
 pub mod dbus;
 pub mod display;
-pub mod image;
 pub mod proc;
 #[cfg(target_os = "linux")]
 pub mod x11;

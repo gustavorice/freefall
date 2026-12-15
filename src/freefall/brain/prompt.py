@@ -126,13 +126,32 @@ LINUX_POINT_PROMPT = _edited(POINT_PROMPT, [
      "(one left click: a fast pointer model finds the target and clicks it)"),
 ])
 
+# Windows clients (freefall-windows) act the same way, through UI Automation:
+# the Linux prompt in Windows words.
+WINDOWS_SYSTEM_PROMPT = _edited(LINUX_SYSTEM_PROMPT, [
+    ("operates a Linux computer", "operates a Windows computer"),
+    ("- Menus are inside the app's window (a menu bar, or a menu button in the header bar): click the menu, end the turn,"
+     " then click the item.\n",
+     "- Menus are inside the app's window (a menu bar under the title, a menu button or a ribbon tab): click the menu,"
+     " end the turn, then click the item.\n"),
+])
+WINDOWS_GUIDE_PROMPT = LINUX_GUIDE_PROMPT
+WINDOWS_POINT_PROMPT = LINUX_POINT_PROMPT
+
+_PROMPTS = {
+    "macos": (SYSTEM_PROMPT, GUIDE_PROMPT, POINT_PROMPT),
+    "linux": (LINUX_SYSTEM_PROMPT, LINUX_GUIDE_PROMPT, LINUX_POINT_PROMPT),
+    "windows": (WINDOWS_SYSTEM_PROMPT, WINDOWS_GUIDE_PROMPT, WINDOWS_POINT_PROMPT),
+}
+_CLIENTS = {"freefall-linux": "linux", "freefall-windows": "windows"}
+
 
 def platform_of(client: object) -> str:
     """The OS the planner operates, from session.create's client name:
-    "freefall-linux/0.1" -> "linux". Every other client (the Mac app; the
-    Windows client has no real backends yet) gets the macOS prompt."""
-    if isinstance(client, str) and client.split("/", 1)[0].strip().lower() == "freefall-linux":
-        return "linux"
+    "freefall-linux/0.1" -> "linux", "freefall-windows/0.1" -> "windows".
+    Every other client (the Mac app) gets the macOS prompt."""
+    if isinstance(client, str):
+        return _CLIENTS.get(client.split("/", 1)[0].strip().lower(), "macos")
     return "macos"
 
 
@@ -146,20 +165,16 @@ def system_prompt(
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
-    platform: "macos" (the default) or "linux" (see platform_of).
+    platform: "macos" (the default), "linux" or "windows" (see platform_of).
     """
-    linux = platform == "linux"
-    if guide:
-        prompt = LINUX_GUIDE_PROMPT if linux else GUIDE_PROMPT
-    else:
-        prompt = LINUX_SYSTEM_PROMPT if linux else SYSTEM_PROMPT
+    system, guide_prompt, point = _PROMPTS.get(platform, _PROMPTS["macos"])
+    prompt = guide_prompt if guide else system
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     if guide:
         return prompt + (GUIDE_ELEMENT_PROMPT if elements else "")
-    point = LINUX_POINT_PROMPT if linux else POINT_PROMPT
     return prompt + (ELEMENT_PROMPT if elements else "") + (point if pointer else "")
 
 

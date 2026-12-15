@@ -13,8 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 freefall-client-core.workspace = true
-# The frame pipeline (src/image.rs) is pure and tested on every OS.
-jpeg-encoder.workspace = true
 
 # Pinned exactly in the workspace Cargo.toml. Wayland (the ScreenCast and
 # RemoteDesktop portals over D-Bus, a PipeWire stream) comes later.

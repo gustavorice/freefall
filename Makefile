@@ -56,7 +56,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-clients test-windows test-linux test-linux-e2e test-macos build-clients
+.PHONY: venv test-all test-brain test-protocol test-clients test-windows test-linux test-linux-e2e test-macos build-clients build-windows-exe
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
@@ -93,4 +93,11 @@ test-macos:
 
 build-clients:
 	cargo build --locked --release --manifest-path $(CLIENTS)
+
+# freefall-windows.exe built on Linux or macOS, into
+# clients/target/x86_64-pc-windows-gnu/release/. Needs the Rust target
+# (rustup target add x86_64-pc-windows-gnu) and mingw-w64 (Debian/Ubuntu:
+# gcc-mingw-w64-x86-64; macOS: brew install mingw-w64).
+build-windows-exe:
+	cargo build --locked --release --manifest-path $(CLIENTS) -p freefall-windows --target x86_64-pc-windows-gnu
 
