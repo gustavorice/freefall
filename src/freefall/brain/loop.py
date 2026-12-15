@@ -62,6 +62,8 @@ class BrainConfig:
     guide: bool = False
     # The OS the planner operates: "macos", "linux" or "windows" (prompt.platform_of).
     platform: str = "macos"
+    # Bound to no app: the whole screen, pointer and keyboard (prompt.system_prompt).
+    whole_screen: bool = False
 
 
 @dataclass
@@ -505,7 +507,8 @@ class Brain:
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide, platform=self.cfg.platform)
+                               guide=self.cfg.guide, platform=self.cfg.platform,
+                               whole_screen=self.cfg.whole_screen)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

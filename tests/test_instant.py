@@ -49,6 +49,26 @@ from freefall.server.session import HEADER
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("can you open Safari?", "open", dict(text="Safari")),
+        # Portuguese: the polite ways in and out, and what comes before the name.
+        ("abre o YouTube", "open", dict(text="YouTube")),
+        ("Abra o WhatsApp.", "open", dict(text="WhatsApp")),
+        ("abrir o google", "open", dict(text="google")),
+        ("abre youtube.com", "open", dict(text="youtube.com")),
+        ("abre a pasta de Downloads", "open", dict(text="Downloads")),
+        ("abre a minha pasta de documentos", "open", dict(text="documentos")),
+        ("abre o site do YouTube", "open", dict(text="YouTube")),
+        ("abre o aplicativo WhatsApp", "open", dict(text="WhatsApp")),
+        ("abre o programa Bloco de Notas", "open", dict(text="Bloco de Notas")),
+        ("abre a área de trabalho", "open", dict(text="área de trabalho")),
+        ("por favor, abre o youtube", "open", dict(text="youtube")),
+        ("pode abrir o Spotify pra mim?", "open", dict(text="Spotify")),
+        ("você pode abrir o youtube?", "open", dict(text="youtube")),
+        ("freefall, abre o zap", "open", dict(text="zap")),
+        ("abre o youtube, por favor", "open", dict(text="youtube")),
+        ("quero abrir o Netflix", "open", dict(text="Netflix")),
+        ("acessa o g1", "open", dict(text="g1")),
+        ("executa o paint", "open", dict(text="paint")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -77,6 +97,15 @@ def test_grammar_matches(text, kind, extra):
         "   ",
         "type",
         "open",
+        "abre o youtube e procura gatos",
+        "abre o youtube no chrome",
+        "abre o Spotify depois toca rock",
+        "abre uma nova aba",
+        "abre a aba",
+        "abre o arquivo do relatório",
+        "abre o",
+        "abre",
+        "abre isso",
     ],
 )
 def test_everything_else_goes_to_the_model(text):
@@ -210,17 +239,18 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", client_name=None, **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
     hub = Hub(config)
+    named = {"client": client_name} if client_name else {}
     with TemporaryDirectory(dir="/tmp") as tmp:
         path = tmp + "/ws"
         async with unix_serve(hub.websocket, path), unix_connect(path, uri="ws://localhost/v1/session") as ws:
             await send(
                 ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True,
-                displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
+                displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])], **named,
             )
             await until(ws, "computer.label.updated", label="Listening")
             await ws.send(frame())
@@ -296,7 +326,7 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
 
 
 def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
-    NoNetwork(monkeypatch)
+    net = NoNetwork(monkeypatch)
 
     async def run():
         async with client("drive") as (ws, s):
@@ -329,9 +359,56 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "Nonexistent"'
             await ack(ws, c, ok=False, error="open_not_found")
+            # On the Mac every app is looked up by name: no model second guesses it.
             assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
 
     asyncio.run(run())
+    assert not net.calls
+
+
+def test_an_open_that_finds_nothing_goes_to_the_model_off_the_mac(monkeypatch):
+    """Windows: "abre o X" opens at once when the client knows X; when it
+    does not, the model plans the same request instead of an error."""
+    net = NoNetwork(monkeypatch)
+    asked = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, messages, **kw):
+            asked.append(json.dumps(messages, default=str))
+            yield 'open "https://www.gov.br/receitafederal"\n' if len(asked) == 1 else 'done "opened"\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **kw: Planner())
+
+    async def run():
+        async with client("dry-run", decider="fake", client_name="freefall-windows/0.1") as (ws, s):
+            assert s.platform == "windows"
+            await send(ws, "input.text.append", text="abre o YouTube")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "YouTube"'
+            await ack(ws, c)
+            assert (await until(ws, "task.updated", state="done"))["title"] == "abre o YouTube"
+            await asyncio.wait_for(s.job, 1)
+            assert not asked  # opened at once: no model
+
+            await send(ws, "input.text.append", text="abre o site da receita federal")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "receita federal"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            # Not an error: the model plans the same request.
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "https://www.gov.br/receitafederal"'
+            await ack(ws, c)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])  # done
+            await asyncio.wait_for(s.job, 3)
+            assert "abre o site da receita federal" in asked[0]
+            assert 'open \\"receita federal\\" found nothing by that name' in asked[0], asked[0]
+            assert not s.stopped  # both ended done, neither stopped
+
+    asyncio.run(run())
+    assert len(asked) == 2 and not net.calls
 
 
 def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):

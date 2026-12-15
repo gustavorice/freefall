@@ -62,3 +62,29 @@ def test_the_guide_prompt_says_computer(platform):
     guide = system_prompt(guide=True, elements=True, platform=platform)
     assert "on their computer" in guide and "Mac" not in guide
     assert guide.replace("on their computer", "on their Mac") == system_prompt(guide=True, elements=True)
+
+
+@pytest.mark.parametrize("space", [PIXELS, NORM1000])
+def test_windows_bound_to_no_app_drives_the_pointer_and_keys_and_opens_by_name(space):
+    prompt = system_prompt(space, platform="windows", whole_screen=True)
+    assert "operates a Windows computer" in prompt
+    for offered in ("\nmove X Y", "\ndouble X Y", "\ndrag X1", "\nscroll X Y", "\nhold KEY", '\nopen "name"',
+                    "press ctrl+l", "Never press win+l", "alt+tab"):
+        assert offered in prompt
+    # No Mac words, no Mac keys, and nothing the client cannot do.
+    for absent in ("macOS", "Mac", "Spotlight", "cmd+", "\\n for newline", "hold mouse", "menu bar (in drive"):
+        assert absent not in prompt
+    assert ("0-1000 grid" in prompt) == (space == NORM1000)
+    # The examples it gives are lines the parser takes.
+    lines = parse_all(
+        'open "WhatsApp"\nopen "youtube.com"\nopen "https://www.youtube.com/results?search_query=lofi"\n'
+        "press ctrl+l\npress enter\npress ctrl+shift+t\npress win\n",
+        width=100, height=100,
+    )
+    assert [c.verb for c in lines] == ["open"] * 3 + ["press"] * 4
+    # Bound to one app (background), it stays the accessibility prompt; the
+    # other platforms never get it.
+    assert system_prompt(space, platform="windows") == system_prompt(space, platform="windows", whole_screen=False)
+    assert '\nopen "name"' not in system_prompt(space, platform="windows")
+    assert system_prompt(space, platform="linux", whole_screen=True) == system_prompt(space, platform="linux")
+    assert system_prompt(space, whole_screen=True) == system_prompt(space)

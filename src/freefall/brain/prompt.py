@@ -138,6 +138,29 @@ WINDOWS_SYSTEM_PROMPT = _edited(LINUX_SYSTEM_PROMPT, [
 WINDOWS_GUIDE_PROMPT = LINUX_GUIDE_PROMPT
 WINDOWS_POINT_PROMPT = LINUX_POINT_PROMPT
 
+# A Windows session bound to no app (drive mode, and its dry-run preview)
+# uses the real pointer and keyboard (SendInput) and opens apps, websites
+# and folders by name: the macOS prompt in Windows words, with open.
+WINDOWS_DRIVE_PROMPT = _edited(SYSTEM_PROMPT, [
+    ("operates a macOS computer", "operates a Windows computer"),
+    ('type "text"               (types into the focused field; \\n for newline)\n',
+     'type "text"               (types into the focused field; press enter for a new line or to submit)\n'),
+    ("press KEY[+KEY]           (e.g. press cmd+l, press return, press cmd+shift+t)\n",
+     "press KEY[+KEY]           (e.g. press ctrl+l, press enter, press ctrl+shift+t, press win)\n"),
+    ("hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)\n",
+     'open "name"               (opens an installed app by its Start menu name, a website by name or address, or a'
+     ' folder: open "WhatsApp", open "youtube.com", open "Downloads")\n'),
+    ("- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.\n",
+     "- To open an app, a website or a folder, use open: it is faster than the Start menu or the address bar. A search"
+     ' or a page opens directly too: open "https://www.youtube.com/results?search_query=lofi".\n'
+     "- Prefer keyboard shortcuts, with ctrl, never cmd: ctrl+l focuses a browser's address bar, ctrl+t opens a new tab,"
+     " ctrl+w closes it, alt+tab switches windows, win+d shows the desktop, win opens Start (type a name, then press"
+     " enter). Never press win+l: it locks the computer.\n"),
+    ("- Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return.\n",
+     "- Menus are inside each app's window (a menu bar under the title, a ribbon tab or a ... button): click them, or"
+     " press the item's shortcut (ctrl+o, ctrl+s, ctrl+p).\n"),
+])
+
 _PROMPTS = {
     "macos": (SYSTEM_PROMPT, GUIDE_PROMPT, POINT_PROMPT),
     "linux": (LINUX_SYSTEM_PROMPT, LINUX_GUIDE_PROMPT, LINUX_POINT_PROMPT),
@@ -157,7 +180,7 @@ def platform_of(client: object) -> str:
 
 def system_prompt(
     space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False,
-    platform: str = "macos",
+    platform: str = "macos", whole_screen: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -166,8 +189,12 @@ def system_prompt(
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
     platform: "macos" (the default), "linux" or "windows" (see platform_of).
+    whole_screen: the session is bound to no app. A Windows client then
+    drives the real pointer and keyboard (or previews that in dry-run).
     """
     system, guide_prompt, point = _PROMPTS.get(platform, _PROMPTS["macos"])
+    if platform == "windows" and whole_screen:
+        system = WINDOWS_DRIVE_PROMPT
     prompt = guide_prompt if guide else system
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)

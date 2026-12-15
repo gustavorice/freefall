@@ -1,6 +1,9 @@
 """Instant commands: a small English grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    abre|abra|abrir <nome>     -> open "<nome>"   (Portuguese: "abre o YouTube",
+                                  "abra a pasta de Downloads", "pode abrir o
+                                  WhatsApp pra mim?"; also acessa, inicia, executa)
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-
@@ -45,6 +48,31 @@ _SCROLL = re.compile(
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
+# Portuguese "open": the polite ways in, the verbs, what comes before the
+# name ("o site do", "a pasta de", "o app"), and what makes it a task.
+_PT_POLITE = re.compile(
+    r"^(?:(?:ei|oi|olá|ola)[,\s]+)?(?:freefall[,\s]+)?"
+    r"(?:por\s+favor[,\s]+|(?:você|voce|vc|cê|ce)\s+(?:pode|poderia|consegue)\s+"
+    r"|(?:pode|poderia|consegue|dá\s+pra|da\s+pra)\s+|(?:eu\s+)?(?:quero|queria|preciso|gostaria\s+de)\s+)*",
+    re.I,
+)
+_PT_TAIL = re.compile(r"(?:[,\s]+(?:por\s+favor|pra\s+mim|para\s+mim|aí|ai|agora|rapidinho))+$", re.I)
+_PT_OPEN = re.compile(r"^(?:abr[ae]|abrir|abri|acess[ae]|acessar|inici[ae]|iniciar|execut[ae]|executar)\s+(.+)$", re.I)
+_PT_LEAD = re.compile(r"^(?:aí|ai|pra\s+mim|para\s+mim)\s+", re.I)
+_PT_ARTICLE = re.compile(r"^(?:o|a|os|as|meu|minha|meus|minhas)\s+", re.I)
+_PT_KIND = re.compile(
+    r"^(?:site|website|app|aplicativo|programa|pasta)(?:\s+(?:do|da|de|dos|das))?\s+(?:(?:o|a|os|as|meu|minha)\s+)?", re.I
+)
+# Whole words only: "youtube.com" is a name, "com o Chrome" a task.
+_PT_TASKY = re.compile(
+    r"(?:^|\s)(e|depois|então|entao|pra|para|com|no|na|nos|nas|em|num|numa|que|se|até|ate|pelo|pela|sobre|mas|ou"
+    r"|porque|quando|onde)(?=\s|$)|[,;:!?]",
+    re.I,
+)
+_PT_NOT_A_NAME = {"o", "a", "os", "as", "aba", "nova aba", "guia", "nova guia", "janela", "nova janela", "isso", "isto",
+                  "aquilo", "ele", "ela", "tudo", "aqui", "menu"}
+# A file or something new is a task for the model, not a name to open.
+_PT_NOT_FIRST = {"um", "uma", "novo", "nova", "arquivo", "documento"}
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -76,6 +104,31 @@ def _clean(text: str) -> str:
     return s.rstrip(" .!").strip()
 
 
+def _open_pt(s: str) -> Intent | None:
+    """ "abre o YouTube", "abra a pasta de Downloads", "pode abrir o WhatsApp
+    pra mim?": the name to open, or None."""
+    s = _PT_POLITE.sub("", s, count=1).rstrip(" .!?").strip()
+    s = _PT_TAIL.sub("", s).strip()
+    m = _PT_OPEN.match(s)
+    if not m:
+        return None
+    name = _PT_LEAD.sub("", m.group(1).strip(), count=1)
+    for _ in range(2):  # "o meu email", "a minha pasta de fotos"
+        name = _PT_ARTICLE.sub("", name, count=1)
+    name = _PT_KIND.sub("", name, count=1).strip(" .!?")
+    if (
+        not name
+        or len(name) > MAX_OPEN_CHARS
+        or len(name.split()) > 4
+        or not _OPEN_NAME.match(name)
+        or _PT_TASKY.search(name)
+        or name.lower() in _PT_NOT_A_NAME
+        or name.lower().split()[0] in _PT_NOT_FIRST
+    ):
+        return None
+    return Intent("open", text=name)
+
+
 def _quoted(s: str) -> str | None:
     s = s.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
@@ -96,6 +149,9 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     s = _clean(text)
     if not s:
         return None
+    opened = _open_pt(s)
+    if opened is not None:
+        return opened
     low = s.lower()
     verb, _, rest = s.partition(" ")
     verb = verb.lower()
@@ -116,7 +172,7 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         return Intent("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^(the|my)\s+", "", rest.rstrip("?").strip(), flags=re.I).strip()
         name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
         if (

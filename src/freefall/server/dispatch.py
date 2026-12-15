@@ -8,7 +8,9 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line, wire_line,
+)
 from ..safety.gate import SafetyGate
 
 
@@ -151,7 +153,7 @@ class WireSink(Executor):
             )
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=wire_line(cmd),
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,

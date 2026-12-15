@@ -537,6 +537,26 @@ def format_command(cmd: Command) -> str:
     return cmd.raw
 
 
+def wire_line(cmd: Command) -> str:
+    """The line a client gets. Models write lines loosely (`Press Enter`,
+    `type: 'hi'`, `open YouTube`, `click(10, 20)`) and this parser takes
+    them; the Windows and Linux clients read only the canonical form, so
+    acting lines go out in it. Others go out as they came."""
+    a = cmd.args
+    if cmd.verb in {"type", "open"}:
+        return f"{cmd.verb} {quote(a['text'])}"
+    if cmd.verb == "press":
+        return "press " + "+".join(a["keys"])
+    if cmd.verb in {"hold", "release"} and a.get("key") not in {"mouse", "all"}:
+        return f"{cmd.verb} {a['key']}"
+    if cmd.verb == "click":
+        tail = (f" {a['button']}" if a["button"] != "left" else "") + (f" x{a['count']}" if a["count"] > 1 else "")
+        return f"click {a['x']} {a['y']}{tail}"
+    if cmd.verb in {"move", "double", "drag", "scroll"}:
+        return format_command(cmd)
+    return cmd.raw
+
+
 def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     """Convert a command written on the 0-1000 grid to frame pixels.
 

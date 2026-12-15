@@ -436,6 +436,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 platform=self.platform,
+                whole_screen=not self.target_app,
             ),
         )
         if self.state:
@@ -528,6 +529,28 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
+    # The client found nothing by that name, or cannot open by name.
+    OPEN_FALLBACK = ("open_not_found", "open_unavailable")
+    OPEN_FALLBACK_NOTE = {
+        "open_not_found": 'open "{name}" found nothing by that name on this computer: '
+                          "use its web address or another name, or find it on the screen",
+        "open_unavailable": "this client cannot open apps, sites or folders by name: open {name} from the screen",
+    }
+
+    def open_fallback(self, intent, error, decider=None):
+        """A planner for an instant open that found nothing, or None. On
+        Windows and Linux a website the client does not know, or an app under
+        another name, is still within a model's reach. The Mac app looks up
+        every app on the Mac by name, so there not found is the answer."""
+        if intent.kind != "open" or self.platform == "macos" or str(error).split(":")[0] not in self.OPEN_FALLBACK:
+            return None
+        if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
+            return None
+        try:
+            return self.brain(decider=decider, planning=True)
+        except Exception:
+            return None
+
     def start_instant(self, text, intent, mode=None, decider=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
@@ -561,6 +584,13 @@ class Session:
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            error = str(failed[0].extra.get("error")) if failed else ""
+            planner = self.open_fallback(intent, error, decider) if failed else None
+            if planner is not None:
+                # The model reads the task's notes: not the same name again.
+                self.tasks.note(self.OPEN_FALLBACK_NOTE[error.split(":")[0]].format(name=intent.text), t.id)
+                await self.plan(planner, t)  # ends the task as a planned one does
+                return
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (

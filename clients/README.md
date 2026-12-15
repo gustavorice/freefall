@@ -48,10 +48,24 @@ Settings and Quit.
   Show only it flies there instead of acting. Before a risky step (a send, a
   delete, a purchase) it asks on a pill with Cancel and Now; the countdown
   waits while the pointer is on it, and running out means no.
-- Modes: Show only (a dry run, the default), Background (acts inside the
-  app through UI Automation, without your pointer) and Drive (your real
-  pointer and keyboard, only once allowed in Settings; touching the mouse or
-  keyboard takes over).
+- Modes: Drive (your real pointer and keyboard, the default; the first
+  request asks before anything moves, and touching the mouse or keyboard
+  takes over), Background (acts inside the app in front through UI
+  Automation, without your pointer) and Show only (a dry run; the first time
+  it only previewed something, it says how to let it act).
+- Open things by name: "abre o YouTube", "abre o WhatsApp", "abre a pasta de
+  Downloads", "open Notepad". Apps are found among what Start lists (desktop
+  and Store apps) by their name, with common English and Portuguese names
+  ("bloco de notas", "calculadora", "configurações", "zap"); sites by name
+  (YouTube, Google, Gmail, WhatsApp Web, Instagram, Netflix, ...) or address
+  ("youtube.com"); folders by name, in English or Portuguese, or by path.
+  These open at once, with no AI call. A name it does not know goes to the
+  AI, which finds another way. While it works in Drive mode the AI opens
+  things the same way (`open "name"`). It never opens a program or a file by
+  its path, a network path, or an address other than http, https and
+  ms-settings.
+- Drive mode never presses Win+L (it would lock the computer): the AI is told
+  so, and the client refuses it however the keys come.
 - The first start opens Settings: pick the AI and its model, and paste its
   key. Keys go to the Windows Credential Manager, never to a file, and leave
   it only for the brain process the app starts. Voice needs a speech-to-text
@@ -111,6 +125,9 @@ freefall-windows.exe --private notepad --mode background --text "..."
   stops, the session stops too.
 - Drive mode (your real pointer and keyboard) is only in the app, which
   asks for consent first; the console program refuses it.
+- `open "name"` (an app, a site or a folder) runs only in a session bound to
+  no app: a dry run finds what the name means and opens nothing, and a
+  session bound with `--private` refuses it.
 
 Limits today:
 
@@ -188,6 +205,8 @@ clients/target/release/freefall-linux --private gedit --mode background --text "
 - Esc twice stops the session (XInput2 raw key events from the whole X
   server). If that listener dies, the session stops too.
 - Drive mode (your real pointer and keyboard) is not available on Linux.
+- Opening apps, sites and folders by name (`open "name"`) is not available
+  yet: the client says so, and the brain asks the model instead.
 
 Limits today:
 
