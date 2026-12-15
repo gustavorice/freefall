@@ -58,6 +58,12 @@ pub trait Input {
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    /// Let go of every key and button the agent still holds (a `hold` line,
+    /// or a batch cut short), when the user takes over or stops everything.
+    /// Returns what was released, by name, for `computer.input.nack`.
+    fn release_all(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The user's own keyboard and pointer, seen by an OS monitor while the

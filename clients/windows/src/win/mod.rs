@@ -4,6 +4,7 @@
 //! per-monitor DPI aware, so global points and pixels are the same.
 
 pub mod automation;
+pub mod drive;
 pub mod hooks;
 pub mod proc;
 pub mod screen;
@@ -11,7 +12,10 @@ pub mod screen;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use freefall_client_core::backend::{Backends, Monitor};
+use freefall_client_core::backend::{Backends, Input, Monitor};
+use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::Mode;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -27,7 +31,32 @@ pub fn init() -> Result<(), String> {
     }
 }
 
-/// The real Windows backends: GDI capture, UI Automation, low-level hooks.
+/// Background mode acts through UI Automation; drive mode, which the session
+/// allows only with the user's consent, posts system input.
+pub struct WinInput {
+    uia: automation::UiaInput,
+    drive: drive::Drive,
+}
+
+impl Input for WinInput {
+    fn name(&self) -> &'static str {
+        "uia+sendinput"
+    }
+
+    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
+        match mode {
+            Mode::Drive => self.drive.post(events),
+            _ => self.uia.post(events, mode, target),
+        }
+    }
+
+    fn release_all(&mut self) -> Vec<String> {
+        self.drive.release_all()
+    }
+}
+
+/// The real Windows backends: GDI capture, UI Automation, SendInput,
+/// low-level hooks.
 pub fn real_backends() -> Result<Backends, String> {
     init()?;
     let ax = Rc::new(RefCell::new(automation::Automation::new()?));
@@ -41,7 +70,7 @@ pub fn real_backends() -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(screen::Screen::new()),
         ax: Box::new(automation::UiaAx(ax.clone())),
-        input: Box::new(automation::UiaInput(ax)),
+        input: Box::new(WinInput { uia: automation::UiaInput(ax), drive: drive::Drive::new() }),
         probe: Box::new(proc::ProcProbe),
         monitor,
     })

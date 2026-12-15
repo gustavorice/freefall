@@ -3,7 +3,8 @@
 //!
 //! Defaults are the safe ones: dry-run mode (plan, post nothing), full-screen
 //! capture unless the user picks Private mode, confirmations denied by a
-//! client without UI, Esc twice stops everything.
+//! client without UI (a client with UI asks the user), Esc twice or the
+//! app's Stop ends everything.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -63,6 +64,8 @@ pub struct Client<T: Transport> {
     /// The user's input interrupted the current batch of commands.
     interrupted: bool,
     stopped: bool,
+    /// Confirmations shown to the user and not answered yet (`ConfirmPolicy::Ask`).
+    pending_confirms: Vec<String>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -90,6 +93,7 @@ impl<T: Transport> Client<T> {
             in_flight: Vec::new(),
             interrupted: false,
             stopped: false,
+            pending_confirms: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -169,7 +173,15 @@ impl<T: Transport> Client<T> {
                 return Ok(false);
             }
         };
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(f) => f,
+            Err(e) => {
+                // The window closed, hid or hung between the plan and the
+                // grab: no frame this time, and the session goes on.
+                self.log.push(format!("no frame: {e}"));
+                return Ok(false);
+            }
+        };
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log.push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
@@ -257,6 +269,11 @@ impl<T: Transport> Client<T> {
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // The caller shows it; the brain waits for reply_confirm.
+                self.pending_confirms.push(r.confirm_id.clone());
+                self.log.push(format!("confirm asked: {}", r.summary));
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -414,20 +431,50 @@ impl<T: Transport> Client<T> {
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let busy = self.cfg.mode != Mode::Background && !self.in_flight.is_empty();
         let d = self.arbiter.observe(e, busy);
-        let scope = match d {
-            Decision::Ignore => return Ok(d),
-            Decision::Interrupt => {
-                self.interrupted = true;
-                NackScope::UserInput
-            }
-            Decision::KillAll => {
-                self.stopped = true;
-                NackScope::Escape
-            }
-        };
-        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
-        self.send(ev::INPUT_NACK, &nack)?;
+        match d {
+            Decision::Ignore => {}
+            Decision::Interrupt => self.halt(NackScope::UserInput)?,
+            Decision::KillAll => self.halt(NackScope::Escape)?,
+        }
         Ok(d)
+    }
+
+    /// The app's Stop button: the same as Esc twice.
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.halt(NackScope::Escape)
+    }
+
+    /// Answer a confirmation `pump` handed over (`ConfirmPolicy::Ask`).
+    /// After a stop, every answer is no.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        let at = self.pending_confirms.iter().position(|id| id == confirm_id).ok_or("no such confirmation is open")?;
+        self.pending_confirms.remove(at);
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {approved:?} by the user"));
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id: confirm_id.to_string(), approved })
+    }
+
+    /// The user took over (`UserInput`) or stopped everything (`Escape`):
+    /// release what the agent holds, NACK what is in flight, and on a stop
+    /// deny every open confirmation.
+    fn halt(&mut self, scope: NackScope) -> Result<(), String> {
+        if scope == NackScope::Escape {
+            self.stopped = true;
+        } else {
+            self.interrupted = true;
+        }
+        let released = self.b.input.release_all();
+        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released };
+        self.send(ev::INPUT_NACK, &nack)?;
+        if scope == NackScope::Escape {
+            for confirm_id in std::mem::take(&mut self.pending_confirms) {
+                self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved: false })?;
+            }
+        }
+        Ok(())
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

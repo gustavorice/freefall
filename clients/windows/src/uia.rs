@@ -55,27 +55,27 @@ pub fn pressable(role: &str) -> bool {
     matches!(role, "button" | "link" | "tab" | "menuitem" | "cell" | "row" | "checkbox" | "radio" | "combobox")
 }
 
-/// How a press acts: a UI Automation pattern, or the MSAA default action.
+/// How a press acts: a UI Automation pattern. Never the MSAA default
+/// action: for some common controls it is a synthesized mouse click, which
+/// would move the user's pointer and bring the app to the front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressWith {
     Invoke,
     Toggle,
     Select,
     Expand,
-    DefaultAction,
 }
 
 /// The order a press tries, as a click on that role acts: a row, cell, tab
 /// or radio button is selected (Invoke on a row would open it, as a double
 /// click does), a box toggled, a combo box opened, anything else invoked.
-/// The MSAA default action comes last.
-pub fn press_order(role: &str) -> [PressWith; 5] {
+pub fn press_order(role: &str) -> [PressWith; 4] {
     use PressWith::*;
     match role {
-        "row" | "cell" | "tab" | "radio" => [Select, Invoke, Toggle, Expand, DefaultAction],
-        "checkbox" => [Toggle, Invoke, Select, Expand, DefaultAction],
-        "combobox" => [Expand, Invoke, Toggle, Select, DefaultAction],
-        _ => [Invoke, Toggle, Select, Expand, DefaultAction],
+        "row" | "cell" | "tab" | "radio" => [Select, Invoke, Toggle, Expand],
+        "checkbox" => [Toggle, Invoke, Select, Expand],
+        "combobox" => [Expand, Invoke, Toggle, Select],
+        _ => [Invoke, Toggle, Select, Expand],
     }
 }
 
@@ -202,9 +202,6 @@ mod tests {
         assert_eq!(press_order("row")[..2], [PressWith::Select, PressWith::Invoke]);
         assert_eq!(press_order("checkbox")[0], PressWith::Toggle);
         assert_eq!(press_order("combobox")[0], PressWith::Expand);
-        for role in ["button", "row", "checkbox", "combobox", "link"] {
-            assert_eq!(press_order(role)[4], PressWith::DefaultAction);
-        }
     }
 
     #[test]

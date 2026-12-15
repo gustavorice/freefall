@@ -47,6 +47,10 @@ impl Brain {
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_with(mode, private, |_| {})
+}
+
+fn session_with(mode: Mode, private: bool, set: impl FnOnce(&mut ClientConfig)) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(private.then_some(APP));
     let mut cfg = ClientConfig::new("freefall-test/0.1");
@@ -54,6 +58,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     if private {
         cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
     }
+    set(&mut cfg);
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
@@ -111,6 +116,54 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
     c.pump(T).unwrap();
     assert_eq!(brain.expect("ax.result"), json!({"query_id": "q1", "app": null, "elements": []}));
     assert!(h.ax_reads.borrow().is_empty());
+}
+
+#[test]
+fn a_ui_answers_confirmations_and_its_stop_denies_the_open_ones() {
+    let (mut c, mut brain, _) = session_with(Mode::DryRun, false, |cfg| cfg.confirm = ConfirmPolicy::Ask);
+    brain.say("confirm.request", json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 10}));
+    assert!(matches!(c.pump(T).unwrap(), Some(BrainEvent::ConfirmRequest(r)) if r.confirm_id == "k1"));
+    assert!(brain.idle(), "nothing is answered before the user answers");
+    c.reply_confirm("k1", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k1", "approved": true}));
+    assert!(c.reply_confirm("k1", true).is_err(), "answered once");
+    assert!(c.reply_confirm("k9", true).is_err(), "only what the brain asked");
+
+    brain.say("confirm.request", json!({"confirm_id": "k2", "summary": "delete the file", "countdown_s": 10}));
+    c.pump(T).unwrap();
+    c.user_stop().unwrap();
+    assert_eq!(brain.expect("computer.input.nack"), json!({"scope": "escape", "cmd_ids": [], "released": []}));
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k2", "approved": false}));
+    assert!(c.stopped());
+    brain.say("confirm.request", json!({"confirm_id": "k3", "summary": "send", "countdown_s": 10}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k3", "approved": false}), "denied at once after a stop");
+    c.user_stop().unwrap();
+    assert!(brain.idle(), "a second stop sends nothing");
+}
+
+#[test]
+fn taking_over_releases_what_the_agent_holds_in_drive_mode() {
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, |cfg| cfg.drive_consent = true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "hold shift", "frame_seq": 1, "mode": "drive"}]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(*h.held.borrow(), ["shift"]);
+    h.user_input.borrow_mut().push_back(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 1.0 });
+    brain.say("computer.commands", json!({"cmds": [{"cmd_id": "c2", "line": "click 10 10", "frame_seq": 1, "mode": "drive"}]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack"), json!({"scope": "user-input", "cmd_ids": ["c2"], "released": ["shift"]}));
+    assert_eq!(brain.expect("computer.command.results")["results"][0]["ok"], json!(false));
+    assert!(h.held.borrow().is_empty());
+
+    // Without the user's consent, drive mode posts nothing.
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "drive"}]));
+    assert_eq!(r[0]["error"], json!("bad_command: drive needs consent"));
+    assert!(h.posted.borrow().is_empty());
 }
 
 #[test]

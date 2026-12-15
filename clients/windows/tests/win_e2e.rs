@@ -1,14 +1,15 @@
 //! The Windows client on a real desktop: Win32 fixture apps
 //! (windows/fixture/main.rs), GDI capture, UI Automation, low-level hooks.
 //! Checks what Private mode may show, the element table, background-mode
-//! actions, Esc twice, and whole sessions against the brain.
+//! actions, Esc twice, drive mode (the real pointer and keyboard), and whole
+//! sessions against the brain.
 //!
 //! Runs when FREEFALL_WINDOWS_E2E=1, built with the fixture:
 //!
 //!     cargo test --locked -p freefall-windows --features e2e-fixture --test win_e2e
 //!
-//! It opens windows and presses Esc through SendInput on this desktop, so run
-//! it where nobody is using the desktop (CI). Sessions run too against the
+//! It opens windows, moves the pointer, clicks and types through SendInput
+//! on this desktop, so run it where nobody is using the desktop (CI). Sessions run too against the
 //! brain's scripted fake model: one the test starts with FREEFALL_PYTHON (a
 //! Python with the brain installed), or one already running at
 //! FREEFALL_E2E_BRAIN whose fake model reads the file FREEFALL_E2E_SCRIPT
@@ -29,19 +30,23 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input, Monitor};
 use freefall_client_core::image::Rgb;
-use freefall_client_core::lines::parse;
-use freefall_client_core::plan::{Mapping, plan};
+use freefall_client_core::lines::{Button, parse};
+use freefall_client_core::plan::{Mapping, PlannedEvent, plan};
 use freefall_client_core::privacy::{CapturePlan, CaptureScope, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::{AxElement, Mode};
-use freefall_client_core::safety::UserEventKind;
+use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
 use freefall_windows::win;
 use freefall_windows::win::automation::{Automation, UiaAx, UiaInput};
-use freefall_windows::win::hooks::InputMonitor;
+use freefall_windows::win::drive::{self, Drive};
+use freefall_windows::win::hooks::{self, InputMonitor};
 use freefall_windows::win::screen::{self, Screen, TopLevel};
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    VIRTUAL_KEY, VK_ESCAPE, VK_SHIFT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetDlgItem, GetWindowRect};
 use windows::core::{s, w};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -92,13 +97,77 @@ fn lines(out: impl Read + Send + 'static) -> Receiver<String> {
 
 /// Esc pressed twice, as the user's keyboard would.
 fn press_escape_twice() {
+    press(VK_ESCAPE, 2);
+}
+
+/// Key presses as a user's: SendInput without the agent's tag.
+fn press(vk: VIRTUAL_KEY, times: usize) {
     let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } },
     };
-    let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP), key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    let keys: Vec<INPUT> = (0..times).flat_map(|_| [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)]).collect();
     let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
-    assert_eq!(sent, 4, "SendInput");
+    assert_eq!(sent as usize, keys.len(), "SendInput");
+}
+
+/// A control of the app's window, by control id: global pixels.
+fn control_rect(pid: u32, id: i32) -> [i32; 4] {
+    let window = top(pid).expect("the app's window");
+    let mut r = RECT::default();
+    unsafe {
+        let control = GetDlgItem(Some(window.hwnd), id).expect("the control");
+        GetWindowRect(control, &mut r).unwrap();
+    }
+    [r.left, r.top, r.right - r.left, r.bottom - r.top]
+}
+
+/// Drive mode: the real pointer and keyboard. The agent's input is tagged,
+/// so the hooks never take it for the user's; the user's input stops a
+/// batch at once; a held key is let go.
+fn drive_mode(apps: &mut Apps) {
+    let app = apps.fixture("Driven", (760, 40), &[]);
+    let mut monitor = InputMonitor::start().unwrap(); // the takeover count comes from the hooks
+    std::thread::sleep(Duration::from_millis(200));
+    monitor.poll();
+    let at = |r: [i32; 4]| PlannedEvent::MouseMove { x: (r[0] + r[2] / 2) as f64, y: (r[1] + r[3] / 2) as f64 };
+    let click = |r| vec![at(r), PlannedEvent::MouseDown { button: Button::Left }, PlannedEvent::MouseUp { button: Button::Left }];
+    let (field, search) = (control_rect(app.pid, 102), control_rect(app.pid, 1));
+    let mut typed = click(field);
+    typed.push(PlannedEvent::Unicode { text: "drive".into() });
+    let mut d = Drive::new();
+    let takeovers = hooks::takeovers();
+    assert_eq!(d.post(&typed), Ok("sendinput"));
+    assert_eq!(d.post(&click(search)), Ok("sendinput"));
+    assert!(app.said("search drive"), "drive mode clicked the field, typed and pressed Search");
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.unwrap();
+    assert!(intersect([p.x, p.y, 1, 1], search).is_some(), "the pointer is on Search: {p:?} {search:?}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(hooks::takeovers(), takeovers, "the agent's input never counts as the user taking over");
+    // Every key and button event is tagged as the agent's. (Wine adds an
+    // untagged pointer move after a click; a lone move is not a takeover.)
+    let seen = monitor.poll();
+    assert!(seen.iter().any(|e| e.kind == UserEventKind::MouseDown), "{seen:?}");
+    assert!(seen.iter().filter(|e| e.kind != UserEventKind::MouseMove).all(|e| e.tag == EVENT_TAG), "{seen:?}");
+
+    // `hold shift` stays down until it is released, or everything is let go.
+    assert_eq!(d.post(&[PlannedEvent::KeyDown { key: "shift".into() }]), Ok("sendinput"));
+    let shift_down = || unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000 != 0;
+    assert!(shift_down());
+    assert_eq!(d.release_all(), vec!["shift".to_string()]);
+    assert!(!shift_down(), "released");
+
+    // The user's key press in the middle of a batch stops it.
+    let user = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        press(VIRTUAL_KEY(0x87), 1); // F24: no app acts on it
+    });
+    let t0 = Instant::now();
+    assert_eq!(d.post(&[PlannedEvent::Sleep { ms: 5000 }]), Err(drive::INTERRUPTED.to_string()));
+    assert!(t0.elapsed() < Duration::from_secs(3), "stopped at once");
+    user.join().unwrap();
+    drop(monitor);
 }
 
 /// Every process the test starts, ended when this drops.
@@ -317,7 +386,7 @@ fn brain(apps: &mut Apps, dir: &Path) -> Option<(Brain, Option<std::process::Chi
 
 /// The element table, element lines and background pixel lines on the
 /// fixture, with the red app's window over part of it.
-fn elements_and_actions(v: &mut View, target: TargetBinding, fixture: &App, red: u32) {
+fn elements_and_actions(v: &mut View, target: TargetBinding, fixture: &App) {
     let t = eventually("the fixture's elements", || {
         let (t, _) = v.table(target);
         by_id(&t, SEARCH_FIELD).map(|_| t)
@@ -372,15 +441,9 @@ fn elements_and_actions(v: &mut View, target: TargetBinding, fixture: &App, red:
     assert!(fixture.said("send Sent"));
     eventually("the send state", || v.element(target, SEND_STATE).filter(|e| e.title.as_deref() == Some("Sent")));
     assert!(v.input.post(&[], Mode::Drive, Some(target)).is_err(), "only background mode acts");
-    // A point where only the red window is: not the target's.
-    let red_rect = top(red).unwrap().rect;
-    let map = v.map(target);
-    let fx = |x: i32| ((x as f64 - map.region[0]) * map.frame[0] as f64 / map.region[2]) as i64;
-    let fy = |y: i32| ((y as f64 - map.region[1]) * map.frame[1] as f64 / map.region[3]) as i64;
-    let outside = (fx(red_rect[0] + red_rect[2] - 10), fy(red_rect[1] + red_rect[3] - 10));
-    if outside.0 < map.frame[0] as i64 && outside.1 < map.frame[1] as i64 {
-        assert!(v.run(target, &format!("click {} {}", outside.0, outside.1)).is_err());
-    }
+    // The padding the Private frame keeps around the target's window is not
+    // the target's: a click there is refused.
+    assert_eq!(v.run(target, "click 2 2"), Err("off_target_window".to_string()));
 
 }
 
@@ -434,7 +497,7 @@ fn windows_client_on_a_desktop() {
         }
     };
     if readable {
-        elements_and_actions(&mut v, target, &fixture, red.pid);
+        elements_and_actions(&mut v, target, &fixture);
     } else {
         eprintln!("note (Wine): its UI Automation reads no element inside a window: element and background-mode checks left out");
         assert!(v.table(target).0.is_empty());
@@ -459,6 +522,8 @@ fn windows_client_on_a_desktop() {
         (seen >= 2).then_some(())
     });
     drop(monitor);
+
+    drive_mode(&mut apps);
 
     // Whole sessions against the brain with the scripted fake model.
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("win-e2e-{}", std::process::id()));

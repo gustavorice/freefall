@@ -95,6 +95,8 @@ impl Accessibility for FakeAccessibility {
 #[derive(Default)]
 pub struct FakeInput {
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    /// Keys a `hold` left down, until a release or `release_all`.
+    pub held: Rc<RefCell<Vec<String>>>,
 }
 
 impl Input for FakeInput {
@@ -104,7 +106,18 @@ impl Input for FakeInput {
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
         assert_ne!(mode, Mode::DryRun, "dry-run must never reach an input backend");
         self.posted.borrow_mut().extend(events.iter().cloned().map(|e| (mode, e)));
+        let mut held = self.held.borrow_mut();
+        for e in events {
+            match e {
+                PlannedEvent::KeyDown { key } if !held.contains(key) => held.push(key.clone()),
+                PlannedEvent::KeyUp { key } => held.retain(|k| k != key),
+                _ => {}
+            }
+        }
         Ok(if mode == Mode::Background && target.is_some() { "pid-events" } else { "hid-events" })
+    }
+    fn release_all(&mut self) -> Vec<String> {
+        std::mem::take(&mut *self.held.borrow_mut())
     }
 }
 
@@ -138,6 +151,7 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub held: Rc<RefCell<Vec<String>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     /// Queue user input here; the session reads it before each command.
     pub user_input: Rc<RefCell<VecDeque<UserEvent>>>,
@@ -162,6 +176,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),
+        held: input.held.clone(),
         alive: probe.alive.clone(),
         user_input: monitor.queue.clone(),
     };

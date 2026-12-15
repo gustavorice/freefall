@@ -106,7 +106,8 @@ fn text(b: windows::core::Result<BSTR>) -> String {
 /// on-screen cached children, at most `budget` elements in all.
 fn cached(el: &IUIAutomationElement, budget: &mut usize) -> Cached {
     unsafe {
-        let password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        // Unknown counts as a password: its text is never read.
+        let password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
         let rect = el.CachedBoundingRectangle().map(|r| uia::xywh(r.left, r.top, r.right, r.bottom)).unwrap_or([0, 0, 0, 0]);
         let mut children = Vec::new();
         if !password && let Ok(kids) = el.GetCachedChildren() {
@@ -115,11 +116,15 @@ fn cached(el: &IUIAutomationElement, budget: &mut usize) -> Cached {
                     break;
                 }
                 let Ok(kid) = kids.GetElement(i) else { continue };
-                *budget -= 1;
-                let c = cached(&kid, budget);
-                if !c.offscreen {
-                    children.push(c);
+                // Offscreen subtrees (long scrolled-away lists) would use up
+                // the budget; an owned dialog is read as a window of its own.
+                if kid.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)
+                    || kid.CachedNativeWindowHandle().is_ok_and(|h| !h.is_invalid() && screen::is_top_level(h))
+                {
+                    continue;
                 }
+                *budget -= 1;
+                children.push(cached(&kid, budget));
             }
         }
         Cached {
@@ -218,6 +223,10 @@ impl Automation {
         if !self.subtree {
             return Err("UI Automation here cannot read a window's elements (no subtree caching)".into());
         }
+        // A hung app would hold the session (and Esc twice) until it answers.
+        if !screen::responsive(hwnd) {
+            return Err("app_not_responding: the app's window does not answer".into());
+        }
         let root = unsafe { self.uia.ElementFromHandleBuildCache(hwnd, &self.cache) }.map_err(err)?;
         let mut budget = MAX_NODES;
         Ok(cached(&root, &mut budget))
@@ -301,11 +310,6 @@ impl Automation {
                         Ok(s) if s == ExpandCollapseState_Expanded => p.Collapse(),
                         _ => p.Expand(),
                     }),
-                PressWith::DefaultAction => el
-                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
-                    .ok()
-                    .filter(|p| !text(p.CurrentDefaultAction()).is_empty())
-                    .map(|p| p.DoDefaultAction()),
             });
             match pressed {
                 Some(r) => r.map_err(|e| format!("bad_command: the app refused the action ({e})"))?,
@@ -432,12 +436,14 @@ impl Automation {
         }
         let hits: Vec<HitNode> = flat.iter().map(|(c, p)| HitNode { rect: c.rect, parent: *p }).collect();
         let chain = uia::hit_chain(&hits, xi, yi);
-        let hit = flat[*chain.first().ok_or("off_target_window")?].0;
-        if hit.pid != target.pid {
-            return Err("off_target_element".into()); // another process's content
+        if chain.is_empty() {
+            return Err("off_target_window".into());
         }
         for &i in chain.iter().take(CLICK_UP + 1) {
             let c = flat[i].0;
+            if c.pid != target.pid {
+                return Err("off_target_element".into()); // another process's content
+            }
             if c.password {
                 return Err(PASSWORD.into());
             }
@@ -520,7 +526,7 @@ impl Input for UiaInput {
 
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
         if mode != Mode::Background {
-            return Err("bad_command: on Windows only background mode acts, through accessibility".into());
+            return Err("bad_command: UI Automation acts in background mode only".into());
         }
         let target = target.ok_or("no_target_app")?;
         let mut a = self.0.borrow_mut();

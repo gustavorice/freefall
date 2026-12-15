@@ -110,8 +110,18 @@ fn buttons(b: Button) -> (u32, u32) {
 }
 
 /// Planned events to SendInput records. Keys that need the target's layout
-/// are refused here; the real backend resolves them first.
+/// are refused here; the real backend resolves them with [`records_with`].
 pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Record>, String> {
+    records_with(events, screen, &|c| Err(format!("key {c:?} needs the target's keyboard layout")))
+}
+
+/// [`records`], with `layout` giving the virtual key of a punctuation key on
+/// the keyboard layout in use (or refusing it).
+pub fn records_with(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Result<u16, String>,
+) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     for e in events {
         match e {
@@ -139,7 +149,7 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
                 let vk = match virtual_key(key)? {
                     Vk::Code(vk) => vk,
-                    Vk::NeedsLayout(c) => return Err(format!("key {c:?} needs the target's keyboard layout")),
+                    Vk::NeedsLayout(c) => layout(c)?,
                 };
                 let mut flags = if is_extended(key) { KEYEVENTF_EXTENDEDKEY } else { 0 };
                 if matches!(e, PlannedEvent::KeyUp { .. }) {
@@ -209,5 +219,9 @@ mod tests {
         }
         assert_eq!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen).unwrap().len(), 1);
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
+        let semicolon = |c| if c == ';' { Ok(0xBA) } else { Err(format!("{c:?} is not on this layout")) };
+        let r = records_with(&ev(PlannedEvent::KeyUp { key: ";".into() }), screen, &semicolon).unwrap();
+        assert_eq!(r, vec![Record::Key { vk: 0xBA, scan: 0, flags: KEYEVENTF_KEYUP }]);
+        assert!(records_with(&ev(PlannedEvent::KeyDown { key: "§".into() }), screen, &semicolon).is_err());
     }
 }

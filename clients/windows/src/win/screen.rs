@@ -5,7 +5,11 @@
 //! own bitmap (PrintWindow, with the DWM content so GPU-drawn windows are not
 //! black), and those bitmaps are composited bottom to top onto a black canvas
 //! masked to the app's windows. Another app's window that covers the target
-//! therefore never shows in its frames.
+//! therefore never shows in its frames, and neither does a child window
+//! another process shows inside the target's (a WebView2 page, a preview
+//! handler): it is blacked out, as its elements are left out of the table.
+//! A window that does not answer within 200 ms is skipped: drawing a hung
+//! window would hold the session.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -15,7 +19,7 @@ use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::image::{PixelFormat, Rect, Rgb};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -24,7 +28,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumChildWindows, EnumWindows, GA_PARENT, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
 use windows::core::BOOL;
 
@@ -79,6 +84,38 @@ pub struct TopLevel {
     pub window: [i32; 4],
     /// Neither minimized nor cloaked (another virtual desktop, a suspended app).
     pub on_screen: bool,
+}
+
+/// How long a window has to answer before it is taken for hung.
+const ANSWER_MS: u32 = 200;
+
+/// The window's thread answers a message within 200 ms (a hung app's
+/// windows are left out rather than waited for).
+pub fn responsive(hwnd: HWND) -> bool {
+    let mut result = 0usize;
+    unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ANSWER_MS, Some(&mut result)) }.0 != 0
+}
+
+/// A top-level window (its parent is the desktop), owned or not.
+pub fn is_top_level(hwnd: HWND) -> bool {
+    unsafe { GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow() }
+}
+
+/// Visible child windows of `parent`, at any depth, that another process
+/// owns: global pixels `[x, y, w, h]`.
+fn foreign_children(parent: HWND, pid: u32) -> Vec<[i32; 4]> {
+    let mut kids: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumChildWindows(Some(parent), Some(window_found), LPARAM(&mut kids as *mut _ as isize));
+    }
+    kids.into_iter()
+        .filter_map(|h| unsafe {
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            let mut r = RECT::default();
+            (owner != pid && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok()).then(|| rect_of(r))
+        })
+        .collect()
 }
 
 unsafe extern "system" fn window_found(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -212,6 +249,13 @@ pub fn grab_screen(region: [i32; 4]) -> Result<Rgb, String> {
     dib.rgb()
 }
 
+/// The part of `r` inside `within`, if any.
+fn clip(r: Rect, within: Rect) -> Option<Rect> {
+    let (x0, y0) = (r[0].max(within[0]), r[1].max(within[1]));
+    let (x1, y1) = ((r[0] + r[2]).min(within[0] + within[2]), (r[1] + r[3]).min(within[1] + within[3]));
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
 /// `r` (global pixels) in the pixels of a canvas whose top-left is `origin`.
 fn in_canvas(r: [i32; 4], origin: [i32; 2]) -> Rect {
     [(r[0] - origin[0]) as i64, (r[1] - origin[1]) as i64, r[2] as i64, r[3] as i64]
@@ -229,13 +273,22 @@ pub fn grab_private(region: [i32; 4], owner: TargetBinding, keep: Option<&[[f64;
     }
     let mut drawn = 0;
     for t in mine.iter().rev() {
+        if !responsive(t.hwnd) {
+            continue;
+        }
         let Ok(dib) = Dib::new(t.window[2], t.window[3]) else { continue };
         if !unsafe { PrintWindow(t.hwnd, dib.dc, PW_RENDERFULLCONTENT) }.as_bool() {
             continue;
         }
         let image = dib.rgb()?;
         let at = in_canvas(t.window, origin);
-        canvas.paint(&image, at[0], at[1], in_canvas(t.rect, origin));
+        let within = in_canvas(t.rect, origin);
+        canvas.paint(&image, at[0], at[1], within);
+        for kid in foreign_children(t.hwnd, t.pid) {
+            if let Some(r) = clip(in_canvas(kid, origin), within) {
+                canvas.black_out(r);
+            }
+        }
         drawn += 1;
     }
     if drawn == 0 {
