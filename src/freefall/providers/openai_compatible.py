@@ -30,6 +30,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     }
 
 
+# Hosted endpoints of this kind that need a key; local servers need none.
+KEYED = {"groq": "GROQ_API_KEY"}
+
+
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
@@ -66,6 +70,8 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
+        if self.vendor in KEYED and not self._key:
+            raise ProviderError(f"no {self.vendor} API key (set {KEYED[self.vendor]})")
         self.timing = StreamTiming()
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",

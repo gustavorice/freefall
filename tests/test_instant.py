@@ -106,6 +106,13 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     ]
     for line in lines:
         assert isinstance(parse_line(line, width=640, height=400), Command)
+    # Zoom is the page's zoom everywhere: Control off the Mac (the Windows key
+    # plus = would open the Magnifier); a chord the user names stays as said.
+    for platform in ("windows", "linux"):
+        assert instant.plan(instant.match("zoom in"), 640, 400, platform=platform) == ["press control+="]
+        assert instant.plan(instant.match("zoom out"), 640, 400, platform=platform) == ["press control+-"]
+        assert instant.plan(instant.match("press cmd+t"), 640, 400, platform=platform) == ["press cmd+t"]
+    assert instant.plan(instant.match("zoom in"), 640, 400, platform="macos") == ["press cmd+="]
     # The click needs the pointer; outside the frame it is refused.
     click = instant.match("click")
     assert instant.plan(click, 640, 400, (10, 20)) == ["click 10 20"]

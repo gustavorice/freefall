@@ -107,6 +107,23 @@ def test_http_error_is_sanitized(mock, monkeypatch):
     assert "model gone" in str(e.value) and "user_secret" not in str(e.value)
 
 
+def test_groq_is_an_openai_compatible_endpoint_with_its_own_key(mock, monkeypatch):
+    seen = []
+    mock(lambda r: seen.append(r) or sse([
+        {"choices": [{"delta": {"content": "wait 5"}}]},
+    ]))
+    cfg = cfg_with(monkeypatch, GROQ_API_KEY="g")
+    p = get_provider("groq:qwen/qwen3.8-27b", cfg)
+    assert (p.name, p.model) == ("groq:qwen/qwen3.8-27b", "qwen/qwen3.8-27b")
+    assert "".join(collect(p)) == "wait 5"
+    assert seen[0].url.host == "api.groq.com" and seen[0].url.path == "/openai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer g"
+    monkeypatch.delenv("GROQ_API_KEY")
+    with pytest.raises(ProviderError) as e:
+        collect(get_provider("groq:qwen/qwen3.8-27b", Config()))
+    assert "GROQ_API_KEY" in str(e.value) and len(seen) == 1, "no request without the key"
+
+
 def test_missing_key_errors_without_network(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("CLAUDE_API_KEY", raising=False)

@@ -4,6 +4,7 @@
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-
+                                  (control+= | control+- on Linux and Windows)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -65,6 +66,7 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    shortcut: str = ""  # press: "zoom" when Freefall chose the keys (they follow the platform)
 
 
 def _clean(text: str) -> str:
@@ -149,7 +151,7 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
     m = _ZOOM.match(low)
     if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
+        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"), shortcut="zoom")
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
@@ -186,13 +188,14 @@ def _scaled(v: int, k: float) -> int:
     return int(math.copysign(max(40, round(abs(v) * k)), v))
 
 
-def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | None = None) -> list[str]:
+def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | None = None,
+         platform: str = "macos") -> list[str]:
     """Command lines for `intent` on a frame of `width` x `height` pixels.
 
     `pointer` is the user's pointer in that frame's pixels, or None when it
     is unknown or outside the frame. Scrolls land at the pointer when known
     (the pointer then does not jump), else at the frame centre. A click
-    needs the pointer.
+    needs the pointer. `platform` is the client's: macos, linux or windows.
     """
     if width <= 0 or height <= 0:
         raise InstantError("no screen frame yet")
@@ -205,7 +208,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        keys = intent.keys
+        if intent.shortcut == "zoom" and platform != "macos":
+            keys = ("control",) + keys[1:]  # the Windows key plus = is the Magnifier, not the page's zoom
+        return ["press " + "+".join(keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":
