@@ -325,4 +325,4 @@ def test_the_first_turn_plans_with_more_effort_and_the_last_turn_says_what_is_le
 
 
 def test_a_long_task_has_room_by_default():
-    assert (BrainConfig().max_turns, BrainConfig().max_seconds, BrainConfig().plan_effort) == (30, 600.0, "medium")
+    assert (BrainConfig().max_turns, BrainConfig().max_seconds, BrainConfig().plan_effort) == (40, 900.0, "medium")

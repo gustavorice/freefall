@@ -10,28 +10,36 @@ use std::time::{Duration, Instant};
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::safety::EVENT_TAG;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
 
-use super::hooks;
+use super::{clip, hooks};
 use crate::keys::{
     self, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MODIFIER_VKS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_VIRTUALDESK, Record, VirtualScreen,
 };
 
 /// Pauses that let an app see the hover before a press, and the press
-/// before its release; typing paces itself per character.
+/// before its release; typing key by key paces itself per character, and
+/// longer after a word, where an editor's spellcheck and autocorrect run.
 const AFTER_MOVE: Duration = Duration::from_millis(25);
 const AFTER_BUTTON: Duration = Duration::from_millis(30);
 const AFTER_KEY: Duration = Duration::from_millis(8);
-const AFTER_CHAR: Duration = Duration::from_millis(2);
+const AFTER_CHAR: Duration = Duration::from_millis(12);
+const AFTER_WORD: Duration = Duration::from_millis(45);
+/// After Ctrl+V the window in front reads the clipboard: its thread answers
+/// a message (at most this long when it is busy), then a moment more for
+/// apps that read a paste asynchronously, before the user's clipboard goes
+/// back.
+const PASTE_ANSWER_MS: u32 = 1000;
+const PASTE_SETTLE: Duration = Duration::from_millis(600);
 /// A drag glides in steps, so apps see it start and follow it.
 const DRAG_STEPS: i32 = 12;
 const DRAG_STEP: Duration = Duration::from_millis(12);
@@ -95,12 +103,19 @@ impl Drive {
             {
                 self.glide(screen, *dx, *dy, seen)?;
             }
-            if let PlannedEvent::Unicode { .. } = e {
-                // Down and up of each UTF-16 unit go together.
+            if let PlannedEvent::Unicode { text } = e {
+                if keys::types_by_paste(text, !self.keys.is_empty()) && self.paste(text, seen)? {
+                    continue;
+                }
+                // Key by key: down and up of each UTF-16 unit go together.
                 for pair in records.chunks(2) {
                     self.check(seen)?;
                     send(pair)?;
-                    std::thread::sleep(AFTER_CHAR);
+                    let unit = match pair.first() {
+                        Some(Record::Key { scan, .. }) => *scan,
+                        _ => 0,
+                    };
+                    std::thread::sleep(if keys::ends_a_word(unit) { AFTER_WORD } else { AFTER_CHAR });
                 }
                 continue;
             }
@@ -119,6 +134,51 @@ impl Drive {
             });
         }
         Ok("sendinput")
+    }
+
+    /// Type `text` with one paste (Ctrl+V), the user's clipboard put back
+    /// after ([`clip`]). Ok(false): the clipboard holds a picture or files,
+    /// or another app holds it: the caller types key by key.
+    fn paste(&mut self, text: &str, seen: u64) -> Result<bool, String> {
+        self.check(seen)?;
+        let Ok(Some(before)) = clip::before() else {
+            return Ok(false);
+        };
+        let seq = match clip::set_text(&keys::clipboard_units(text)) {
+            Ok(seq) => seq,
+            Err(_) => {
+                let _ = clip::restore(&before, None);
+                return Ok(false);
+            }
+        };
+        let chord = [("ctrl", false), ("v", false), ("v", true), ("ctrl", true)].map(|(key, up)| {
+            let key = key.to_string();
+            if up { PlannedEvent::KeyUp { key } } else { PlannedEvent::KeyDown { key } }
+        });
+        // Each key is tracked as it goes down, so a takeover mid-chord lets
+        // go of Ctrl instead of leaving it held.
+        let screen = virtual_screen();
+        let mut pressed = 0;
+        let mut sent = Ok(());
+        for e in &chord {
+            sent = keys::records(std::slice::from_ref(e), screen).and_then(|records| {
+                self.check(seen)?;
+                send(&records)?;
+                self.track(e, &records);
+                Ok(())
+            });
+            if sent.is_err() {
+                break;
+            }
+            pressed += 1;
+            std::thread::sleep(AFTER_KEY);
+        }
+        if pressed >= 2 {
+            // V went down with Ctrl held: the app may be reading the clipboard.
+            wait_for_paste();
+        }
+        let _ = clip::restore(&before, Some(seq));
+        sent.map(|()| true)
     }
 
     /// Let go of every key and button the agent holds, last pressed first.
@@ -241,6 +301,17 @@ fn button_up(b: Button) -> u32 {
         Button::Right => 0x0010,
         Button::Middle => 0x0040,
     }
+}
+
+/// Let the window in front read a paste: its thread answers a message, then
+/// a moment more.
+fn wait_for_paste() {
+    let window = unsafe { GetForegroundWindow() };
+    if !window.is_invalid() {
+        let mut answer = 0usize;
+        unsafe { SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, PASTE_ANSWER_MS, Some(&mut answer)) };
+    }
+    std::thread::sleep(PASTE_SETTLE);
 }
 
 /// The virtual desktop in physical pixels (the process is per-monitor DPI

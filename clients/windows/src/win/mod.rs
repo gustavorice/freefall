@@ -4,6 +4,7 @@
 //! per-monitor DPI aware, so global points and pixels are the same.
 
 pub mod automation;
+pub mod clip;
 pub mod cred;
 pub mod drive;
 pub mod glyphs;

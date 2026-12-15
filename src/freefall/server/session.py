@@ -14,6 +14,7 @@ from PIL import Image
 from .. import instant
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
+from ..brain import playbooks
 from ..brain.prompt import platform_of
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -411,9 +412,10 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, request=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
-        model: a provider object to use instead of building one (instant commands)."""
+        model: a provider object to use instead of building one (instant commands).
+        request: the user's words, for a playbook that matches them (playbooks.py)."""
         cfg = self.cfg
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
@@ -456,6 +458,9 @@ class Session:
         earlier = self.history.hint()
         if earlier:
             b.hints.append(earlier)
+        playbook = playbooks.for_request(request, self.platform) if request and not guide else None
+        if playbook:
+            b.hints.append(playbook)  # the whole job, not one step of it
         return b
 
     def idle(self):
@@ -481,7 +486,7 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, decider, planning=True, request=text)
         except Exception:
             self.mode = previous
             raise

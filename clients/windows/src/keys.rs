@@ -90,6 +90,43 @@ pub fn utf16_units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
+/// Typing text: by paste (Ctrl+V) or key by key. Modern editors (the new
+/// Notepad's autocorrect and spellcheck, input methods, web apps) lose or
+/// repeat characters typed fast with SendInput, and a paste is one edit.
+/// One character goes by key, and so does text while the agent holds a key
+/// (`hold shift`), which would change Ctrl+V into another shortcut.
+pub fn types_by_paste(text: &str, holding_keys: bool) -> bool {
+    !holding_keys && text.chars().nth(1).is_some()
+}
+
+/// Text as the clipboard holds it (CF_UNICODETEXT): UTF-16, lines ending in
+/// CR LF, and a closing NUL.
+pub fn clipboard_units(text: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().collect();
+    out.push(0);
+    out
+}
+
+/// Standard clipboard formats that hold more than text: a picture
+/// (CF_BITMAP, CF_METAFILEPICT, CF_DIB, CF_ENHMETAFILE, CF_DIBV5) or files
+/// (CF_HDROP). With one of them on the clipboard, typing by paste would lose
+/// what the user copied: the text goes key by key instead.
+pub const NOT_ONLY_TEXT: [u32; 6] = [2, 3, 8, 14, 15, 17];
+
+/// The registered formats that keep clipboard content out of the clipboard
+/// history (Win+V) and the cloud clipboard, with their values (DWORDs).
+pub const PRIVATE_CLIPBOARD: [(&str, u32); 3] = [
+    ("ExcludeClipboardContentFromMonitorProcessing", 0),
+    ("CanIncludeInClipboardHistory", 0),
+    ("CanUploadToCloudClipboard", 0),
+];
+
+/// Where key-by-key typing pauses longer: after a space, a line or
+/// punctuation, an editor's spellcheck and autocorrect run.
+pub fn ends_a_word(unit: u16) -> bool {
+    char::from_u32(unit as u32).is_some_and(|c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
 /// One SendInput INPUT record, before it becomes the Win32 struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
@@ -203,6 +240,19 @@ pub fn locks_the_computer(held: &[u16], records: &[Record]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_pasted_unless_it_is_one_character_or_a_key_is_held() {
+        assert!(types_by_paste("Pesquisei mais na Steam", false));
+        assert!(types_by_paste("ok", false));
+        assert!(!types_by_paste("a", false) && !types_by_paste("ã", false) && !types_by_paste("", false));
+        assert!(!types_by_paste("hello", true), "Ctrl+V with shift held is another shortcut");
+        let units = clipboard_units("ação\nfim\r\n✓");
+        assert_eq!(String::from_utf16(&units[..units.len() - 1]).unwrap(), "ação\r\nfim\r\n✓");
+        assert_eq!(units.last(), Some(&0));
+        assert!(ends_a_word(' ' as u16) && ends_a_word('.' as u16) && ends_a_word('\n' as u16));
+        assert!(!ends_a_word('a' as u16) && !ends_a_word('ç' as u16));
+    }
 
     #[test]
     fn win_l_is_found_however_it_comes() {

@@ -169,9 +169,10 @@ WINDOWS_DRIVE_PROMPT = _edited(SYSTEM_PROMPT, [
      ' "ms-settings:startupapps" (apps that start with the computer), "ms-settings:windowsupdate",'
      ' "ms-settings:appsfeatures" (installed apps), "ms-settings:display", "ms-settings:bluetooth". ctrl+shift+esc'
      " opens Task Manager.\n"
-     "- To speed up or tidy the computer: remove temporary files in Storage, turn off startup apps the user does not"
-     " need, check Windows Update, then say what you did. Never uninstall apps, delete the user's files, or change"
-     " security, network or system settings unless asked for exactly that.\n"
+     "- To speed up or tidy the computer, follow the playbook in the hints when there is one; otherwise remove"
+     " temporary files in Storage, turn off startup apps the user does not need, check Windows Update, then say what"
+     " you did. Never uninstall apps, delete the user's files, or change security, network or system settings that"
+     " neither the request nor a playbook names.\n"
      "- Prefer keyboard shortcuts, with ctrl, never cmd: ctrl+l focuses a browser's address bar, ctrl+t opens a new tab,"
      " ctrl+w closes it, alt+tab switches windows, win+d shows the desktop, win opens Start (type a name, then press"
      " enter). Never press win+l: it locks the computer.\n"),

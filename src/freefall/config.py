@@ -121,8 +121,8 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 30
-    max_seconds: float = 600.0
+    max_turns: int = 40
+    max_seconds: float = 900.0
     max_tokens: int = 600
     plan_effort: str = "medium"  # more reasoning on a request's first turn (Claude); "" = the model's default
     frames_per_turn: int = 1

@@ -36,13 +36,19 @@ use freefall_client_core::plan::{Mapping, PlannedEvent, plan};
 use freefall_client_core::privacy::{CapturePlan, CaptureScope, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::{AxElement, Mode};
 use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
+use freefall_windows::keys;
 use freefall_windows::win;
 use freefall_windows::win::automation::{Automation, UiaAx, UiaInput};
+use freefall_windows::win::clip;
 use freefall_windows::win::drive::{self, Drive};
 use freefall_windows::win::hooks::{self, InputMonitor};
 use freefall_windows::win::open::WinOpener;
 use freefall_windows::win::screen::{self, Screen, TopLevel, top_levels};
-use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
@@ -153,6 +159,34 @@ fn drive_mode(apps: &mut Apps) {
     assert!(seen.iter().any(|e| e.kind == UserEventKind::MouseDown), "{seen:?}");
     assert!(seen.iter().filter(|e| e.kind != UserEventKind::MouseMove).all(|e| e.tag == EVENT_TAG), "{seen:?}");
 
+    // Text goes in with one paste, and what the user had copied is put back
+    // after. With files (or a picture) copied, it goes key by key and they
+    // stay on the clipboard.
+    let mine = keys::clipboard_units("copiado pelo usuário");
+    clip::set_text(&mine).unwrap();
+    let retype = |text: &str| {
+        let mut events = click(field);
+        for (key, up) in [("home", false), ("home", true), ("shift", false), ("end", false), ("end", true), ("shift", true)] {
+            let key = key.to_string();
+            events.push(if up { PlannedEvent::KeyUp { key } } else { PlannedEvent::KeyDown { key } });
+        }
+        events.push(PlannedEvent::Unicode { text: text.into() });
+        events.extend(click(search));
+        events
+    };
+    let changes = || unsafe { GetClipboardSequenceNumber() };
+    let (t0, before) = (Instant::now(), changes());
+    assert_eq!(d.post(&retype("modo ação ✓, sem pressa")), Ok("sendinput"));
+    assert!(app.said("search modo ação ✓, sem pressa"), "pasted over the selection");
+    assert!(changes() >= before + 2, "it went through the clipboard and back");
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert_eq!(clip::before(), Ok(Some(clip::Before::Text(mine))), "the user's text is back");
+    files_on_clipboard();
+    let before = changes();
+    assert_eq!(d.post(&retype("tecla a tecla")), Ok("sendinput"));
+    assert!(app.said("search tecla a tecla"), "typed key by key");
+    assert_eq!((changes(), clip::before()), (before, Ok(None)), "the copied files are untouched");
+
     // `hold shift` stays down until it is released, or everything is let go.
     assert_eq!(d.post(&[PlannedEvent::KeyDown { key: "shift".into() }]), Ok("sendinput"));
     let shift_down = || unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000 != 0;
@@ -170,6 +204,22 @@ fn drive_mode(apps: &mut Apps) {
     assert!(t0.elapsed() < Duration::from_secs(3), "stopped at once");
     user.join().unwrap();
     drop(monitor);
+}
+
+/// One copied file on the clipboard (CF_HDROP), as Explorer leaves it.
+fn files_on_clipboard() {
+    // DROPFILES: the file list at byte 20, wide characters.
+    let mut bytes = vec![20u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    bytes.extend("C:\\a.txt\0\0".encode_utf16().flat_map(u16::to_le_bytes));
+    unsafe {
+        OpenClipboard(None).unwrap();
+        EmptyClipboard().unwrap();
+        let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(g) as *mut u8, bytes.len());
+        let _ = GlobalUnlock(g);
+        SetClipboardData(15, Some(HANDLE(g.0))).unwrap();
+        CloseClipboard().unwrap();
+    }
 }
 
 /// Every process the test starts, ended when this drops.

@@ -39,8 +39,8 @@ DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 @dataclass
 class BrainConfig:
     # Room for a long task: a plan of several steps, each a few turns.
-    max_turns: int = 30
-    max_seconds: float = 600.0
+    max_turns: int = 40
+    max_seconds: float = 900.0
     max_tokens: int = 600
     # A request's first turn reads it and makes the plan: a provider that
     # takes an effort (`takes_effort`) reasons more there. Later turns follow
