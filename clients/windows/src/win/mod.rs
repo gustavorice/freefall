@@ -10,6 +10,7 @@ pub mod glyphs;
 pub mod hooks;
 pub mod job;
 pub mod mic;
+pub mod open;
 pub mod overlay;
 pub mod proc;
 pub mod screen;
@@ -64,7 +65,7 @@ impl Input for WinInput {
 }
 
 /// The real Windows backends: GDI capture, UI Automation, SendInput,
-/// low-level hooks.
+/// low-level hooks, and the shell to open apps, websites and folders.
 pub fn real_backends() -> Result<Backends, String> {
     init()?;
     let ax = Rc::new(RefCell::new(automation::Automation::new()?));
@@ -81,5 +82,6 @@ pub fn real_backends() -> Result<Backends, String> {
         input: Box::new(WinInput { uia: automation::UiaInput(ax), drive: drive::Drive::new() }),
         probe: Box::new(proc::ProcProbe),
         monitor,
+        open: Some(Box::new(open::WinOpener::new())),
     })
 }

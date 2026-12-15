@@ -6,6 +6,7 @@
 //! drag X1 Y1 X2 Y2    scroll X Y DX DY                       type "text"
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
+//! open "name"         (an app, a website or a folder, by name)
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
 //! ```
 
@@ -31,12 +32,16 @@ pub enum Line {
     PressElement { n: u32 },
     TypeElement { n: u32, text: String },
     FocusElement { n: u32 },
+    /// An app, a website or a folder, by name: the client finds and opens
+    /// it, with no pointer or keys.
+    Open { name: String },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput { verb: String },
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
+pub const MAX_OPEN_CHARS: usize = 200;
 
 impl Line {
     pub fn is_element(&self) -> bool {
@@ -165,6 +170,16 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             return Ok(Line::Wait { ms: ms as u64 });
         }
+        "open" => {
+            let (name, tail) = unquote(rest)?;
+            if !tail.trim().is_empty() {
+                return Err("text after the closing quote".into());
+            }
+            if name.trim().is_empty() || name.chars().count() > MAX_OPEN_CHARS || name.chars().any(char::is_control) {
+                return Err(format!("open needs a name (1-{MAX_OPEN_CHARS} printable chars)"));
+            }
+            return Ok(Line::Open { name });
+        }
         "inspect" | "say" | "done" | "note" | "task" | "point" => return Ok(Line::NoInput { verb: verb.into() }),
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -203,15 +218,52 @@ mod tests {
         assert_eq!(parse("focus #9").unwrap(), Line::FocusElement { n: 9 });
         assert_eq!(parse(r#"say "This is a dry run.""#).unwrap(), Line::NoInput { verb: "say".into() });
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
+        assert_eq!(parse(r#"open "Bloco de Notas""#).unwrap(), Line::Open { name: "Bloco de Notas".into() });
+        assert!(parse(r#"open "youtube.com""#).unwrap().posts_input());
+        assert_eq!(parse(r#"open "WhatsApp""#).unwrap().point(), None);
     }
 
     #[test]
     fn rejects_malformed_lines() {
         for bad in ["", "click", "click 1", "click 1 2 sideways", "click 1 2 x9", "type hello", r#"type "a" b"#,
-                    "press", "press a++b", "focus 3", "press #0", "wait 99999", "rm -rf /", "move 1 2 3"] {
+                    "press", "press a++b", "focus 3", "press #0", "wait 99999", "rm -rf /", "move 1 2 3",
+                    "open", "open YouTube", r#"open """#, r#"open "  ""#, r#"open "a" b"#, "open \"a\\tb\""] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
+        assert!(parse(&format!("open \"{}\"", "a".repeat(MAX_OPEN_CHARS + 1))).is_err());
+        assert!(parse(&format!("open \"{}\"", "á".repeat(MAX_OPEN_CHARS))).is_ok());
+    }
+
+    /// What the brain sends for loosely written lines (`wire_line` in
+    /// src/freefall/commands.py, its test in tests/test_commands.py).
+    #[test]
+    fn the_brains_canonical_lines_parse() {
+        assert_eq!(parse(r#"open "Bloco de Notas""#).unwrap(), Line::Open { name: "Bloco de Notas".into() });
+        assert_eq!(parse("press return").unwrap(), Line::Press { keys: vec!["return".into()] });
+        assert_eq!(
+            parse("press control+l").unwrap(),
+            Line::Press { keys: vec!["control".into(), "l".into()] }
+        );
+        assert_eq!(parse(r#"type "say \"hi\"""#).unwrap(), Line::Type { text: r#"say "hi""#.into() });
+        assert_eq!(parse("click 5 6 right").unwrap(), Line::Click { x: 5, y: 6, button: Button::Right, count: 1 });
+        assert_eq!(parse("hold control").unwrap(), Line::Hold { key: "control".into() });
+        for line in [
+            r#"open "youtube.com""#,
+            "press cmd+shift+t",
+            "press option+tab",
+            "press cmd",
+            "click 10 20",
+            "click 5 6 x2",
+            "release shift",
+            "double 3 4",
+            "drag 1 2 3 4",
+            "scroll 10 20 0 240",
+            "wait 500",
+            r#"done "ok""#,
+        ] {
+            assert!(parse(line).is_ok(), "{line}");
+        }
     }
 }

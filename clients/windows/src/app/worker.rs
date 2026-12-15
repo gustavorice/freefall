@@ -121,10 +121,12 @@ pub struct Parts<T> {
 pub fn run<T: Transport>(mut p: Parts<T>, rx: Receiver<Cmd>) {
     // Tasks the brain finished: it lists every task it ever had.
     let mut finished = HashSet::new();
+    // Whether the user was told that Show only mode only previews.
+    let mut told_preview = false;
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Ask(ask) => {
-                if run_task(&mut p, &mut finished, ask, &rx) {
+                if run_task(&mut p, &mut finished, &mut told_preview, ask, &rx) {
                     break;
                 }
             }
@@ -147,15 +149,25 @@ fn quit_waiting(rx: &Receiver<Cmd>) -> bool {
 }
 
 /// One request, from the brain's start to the task's end. True: quit.
-fn run_task<T: Transport>(p: &mut Parts<T>, finished: &mut HashSet<String>, ask: Ask, rx: &Receiver<Cmd>) -> bool {
+fn run_task<T: Transport>(
+    p: &mut Parts<T>,
+    finished: &mut HashSet<String>,
+    told_preview: &mut bool,
+    ask: Ask,
+    rx: &Receiver<Cmd>,
+) -> bool {
     let t = p.text;
     let spoken = matches!(ask.input, Input::Voice(_));
+    let preview = ask.settings.effective_mode() == Mode::DryRun;
     let mut c = match open(p, &ask) {
         Ok(c) => c,
         Err(why) => {
+            // What came in while it started belongs to this request; drop it
+            // before saying it ended, so a request sent after that is served.
+            let quit = quit_waiting(rx);
             let cancelled = p.cancel.load(Ordering::SeqCst);
             (p.emit)(Ev::Finished(if cancelled { Outcome::Stopped(t.cancelled.into()) } else { Outcome::Failed(why) }));
-            return quit_waiting(rx);
+            return quit;
         }
     };
     let stopped = |c: &Client<T>, input_lost: fn() -> bool| -> Option<Outcome> {
@@ -248,6 +260,12 @@ fn run_task<T: Transport>(p: &mut Parts<T>, finished: &mut HashSet<String>, ask:
                             let outcome = if took_over {
                                 Outcome::Stopped(t.took_over.into())
                             } else if u.state == "done" && why.is_none() {
+                                // Once per run: what Show only did, and how to let it act.
+                                let previewed = c.results.iter().any(|r| r.ok && r.observed.as_ref().is_some_and(|o| o["via"] == "dry-run"));
+                                if preview && previewed && !*told_preview {
+                                    *told_preview = true;
+                                    (p.emit)(Ev::Said(t.shown_only.into()));
+                                }
                                 Outcome::Done
                             } else {
                                 Outcome::Failed(fill(t.ended_badly, &[why.as_deref().unwrap_or(t.stopped)]))
@@ -502,6 +520,26 @@ mod tests {
         b.say("task.updated", json!({"task_id": 8, "state": "done", "title": "open the menu"}));
         b.say("error", json!({"code": "dry_run_only", "message": "scripted"}));
         assert_eq!(rig.until(finished).last(), Some(&Ev::Finished(Outcome::Failed(PT.demo_dry_run.into()))));
+        rig.quit();
+    }
+
+    #[test]
+    fn show_only_says_once_that_it_was_a_preview_and_how_to_let_it_act() {
+        let rig = Rig::new(Ok(("ws://brain".into(), 1)), None);
+        for round in 0..2 {
+            rig.ask("abre o youtube", Mode::DryRun, false);
+            let (mut b, _) = rig.session();
+            b.expect("input.text.append");
+            let id = 10 + round;
+            b.say("task.updated", json!({"task_id": id, "state": "active", "title": "abre o youtube"}));
+            b.say("computer.commands", json!({"cmds": [{"cmd_id": "c1", "line": "open \"youtube\"", "mode": "dry-run"}]}));
+            let r = b.expect("computer.command.results")["results"][0].clone();
+            assert_eq!(r["observed"], json!({"via": "dry-run", "open": "site"}), "{r}");
+            b.say("task.updated", json!({"task_id": id, "state": "done", "title": "abre o youtube"}));
+            let seen = rig.until(finished);
+            assert_eq!(seen.contains(&Ev::Said(PT.shown_only.into())), round == 0, "once: {seen:?}");
+            assert_eq!(seen.last(), Some(&Ev::Finished(Outcome::Done)));
+        }
         rig.quit();
     }
 

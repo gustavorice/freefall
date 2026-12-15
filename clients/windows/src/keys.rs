@@ -171,9 +171,60 @@ pub fn records_with(
     Ok(out)
 }
 
+/// The left and right Windows keys, and L: together they lock the computer.
+const WIN_KEYS: [u16; 2] = [0x5B, 0x5C];
+const VK_L: u16 = 0x4C;
+
+/// Whether `records`, posted while `held` keys are down, would press Win+L:
+/// Windows locks the computer on it, whoever sends it, and the session ends
+/// behind the lock screen. A model used to a Mac writes `press cmd+l` for a
+/// browser's address bar, and cmd is the Windows key here.
+pub fn locks_the_computer(held: &[u16], records: &[Record]) -> bool {
+    let mut down = held.to_vec();
+    for r in records {
+        let Record::Key { vk, flags, .. } = r else { continue };
+        if *vk == 0 || flags & KEYEVENTF_UNICODE != 0 {
+            continue; // a character, not a key
+        }
+        if flags & KEYEVENTF_KEYUP != 0 {
+            down.retain(|v| v != vk);
+            continue;
+        }
+        if !down.contains(vk) {
+            down.push(*vk);
+        }
+        if down.contains(&VK_L) && down.iter().any(|v| WIN_KEYS.contains(v)) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win_l_is_found_however_it_comes() {
+        let press = |keys: &[&str]| {
+            let mut events: Vec<PlannedEvent> = keys.iter().map(|k| PlannedEvent::KeyDown { key: k.to_string() }).collect();
+            events.extend(keys.iter().rev().map(|k| PlannedEvent::KeyUp { key: k.to_string() }));
+            records(&events, [0, 0, 1920, 1080]).unwrap()
+        };
+        assert!(locks_the_computer(&[], &press(&["cmd", "l"])));
+        assert!(locks_the_computer(&[], &press(&["win", "shift", "l"])));
+        assert!(locks_the_computer(&[], &press(&["rightcmd", "l"])));
+        assert!(locks_the_computer(&[0x5B], &press(&["l"])), "a held Windows key counts");
+        assert!(locks_the_computer(&[0x4C], &press(&["win"])), "and a held L");
+        assert!(!locks_the_computer(&[], &press(&["ctrl", "l"])));
+        assert!(!locks_the_computer(&[], &press(&["win"])), "the Windows key alone opens Start");
+        assert!(!locks_the_computer(&[], &press(&["win", "d"])));
+        let typed = records(&[PlannedEvent::Unicode { text: "lol".into() }], [0, 0, 1920, 1080]).unwrap();
+        assert!(!locks_the_computer(&[0x5B], &typed), "typed text is characters, not the L key");
+        let mut both = press(&["win"]);
+        both.extend(press(&["l"]));
+        assert!(!locks_the_computer(&[], &both), "Win released before L");
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

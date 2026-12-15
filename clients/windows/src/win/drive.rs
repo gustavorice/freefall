@@ -40,6 +40,7 @@ const DRAG_STEP: Duration = Duration::from_millis(12);
 const MODIFIER_WAIT: Duration = Duration::from_millis(800);
 
 pub const INTERRUPTED: &str = "bad_command: interrupted by the user's input";
+pub const LOCKS: &str = "bad_command: win+l locks the computer, never press it (ctrl+l is a browser's address bar)";
 
 /// The app's bar stays above every window and out of the agent's
 /// screenshots, so a click the agent aims at what it sees could land on it:
@@ -74,6 +75,11 @@ impl Drive {
         let mut batch = Vec::with_capacity(events.len());
         for e in events {
             batch.push((e, keys::records_with(std::slice::from_ref(e), screen, &resolve)?));
+        }
+        let held: Vec<u16> = self.keys.iter().map(|(_, vk, _)| *vk).collect();
+        let all: Vec<Record> = batch.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
+        if keys::locks_the_computer(&held, &all) {
+            return Err(LOCKS.into());
         }
         self.wait_for_user_modifiers()?;
         let seen = hooks::takeovers();

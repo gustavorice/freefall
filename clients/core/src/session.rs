@@ -367,6 +367,9 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if let Line::Open { name } = &line {
+            return self.run_open(name, target.is_some());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -386,6 +389,24 @@ impl<T: Transport> Client<T> {
         }
         let via = self.b.input.post(&events, self.cfg.mode, target)?;
         Ok(json!({ "via": via }))
+    }
+
+    /// `open "name"`: no pointer, no keys. A dry run only finds it; drive
+    /// opens it in front of the user. A session bound to one app opens
+    /// nothing else. The brain hears the kind (app, site or folder), never
+    /// what this computer has installed.
+    fn run_open(&mut self, name: &str, bound: bool) -> Result<Value, String> {
+        if bound {
+            return Err("off_target_app".into());
+        }
+        let opener = self.b.open.as_mut().ok_or("open_unavailable")?;
+        let what = opener.resolve(name)?;
+        self.log.push(format!("open {} {}", what.kind, what.label));
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "open": what.kind }));
+        }
+        let via = opener.launch(&what)?;
+        Ok(json!({ "via": via, "open": what.kind }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

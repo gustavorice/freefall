@@ -20,6 +20,7 @@
 #![cfg(all(windows, feature = "e2e-fixture"))]
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{CStr, c_char};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input, Monitor};
+use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input, Monitor, Opener};
 use freefall_client_core::image::Rgb;
 use freefall_client_core::lines::{Button, parse};
 use freefall_client_core::plan::{Mapping, PlannedEvent, plan};
@@ -39,14 +40,15 @@ use freefall_windows::win;
 use freefall_windows::win::automation::{Automation, UiaAx, UiaInput};
 use freefall_windows::win::drive::{self, Drive};
 use freefall_windows::win::hooks::{self, InputMonitor};
-use freefall_windows::win::screen::{self, Screen, TopLevel};
-use windows::Win32::Foundation::{POINT, RECT};
+use freefall_windows::win::open::WinOpener;
+use freefall_windows::win::screen::{self, Screen, TopLevel, top_levels};
+use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_ESCAPE, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetDlgItem, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetDlgItem, GetWindowRect, PostMessageW, WM_CLOSE};
 use windows::core::{s, w};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -336,6 +338,52 @@ impl View {
     }
 }
 
+/// `open "name"`: what names mean on this computer, and the Downloads
+/// folder opened for real in a window, which is closed again.
+fn open_by_name(wine: bool) {
+    let mut o = WinOpener::new();
+    // Sites, by name or address: no shell needed to know them.
+    let site = o.resolve("youtube").unwrap();
+    assert_eq!((site.kind, site.target.as_str()), ("site", "https://www.youtube.com/"));
+    assert_eq!(o.resolve("zap").unwrap().target, "https://web.whatsapp.com/");
+    assert_eq!(o.resolve("https://example.com/a?b=1").unwrap().kind, "site");
+    assert!(o.resolve("file:///C:/Windows").unwrap_err().starts_with("bad_command"));
+    // The user's folders, from the shell, by English and Portuguese names.
+    for name in ["Downloads", "documentos", "área de trabalho"] {
+        let found = o.resolve(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(found.kind, "folder", "{name}: {found:?}");
+    }
+    // A folder by its path; never a file by its path, never a network path.
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    assert_eq!(o.resolve(&windir).unwrap().kind, "folder");
+    assert_eq!(o.resolve(&format!(r"{windir}\notepad.exe")).unwrap_err(), "open_not_found");
+    assert!(o.resolve(r"\\server\share").unwrap_err().starts_with("bad_command"));
+    // The Start menu was read (Wine's may list nothing): no such app.
+    assert_eq!(o.resolve("Zzyzx Nonexistent Tool").unwrap_err(), "open_not_found");
+
+    let before: HashSet<isize> = top_levels().iter().map(|w| w.hwnd.0 as isize).collect();
+    let downloads = o.resolve("Downloads").unwrap();
+    assert_eq!(o.launch(&downloads), Ok("shell"));
+    let end = Instant::now() + WAIT;
+    let new = loop {
+        let new: Vec<TopLevel> =
+            top_levels().into_iter().filter(|w| w.on_screen && !before.contains(&(w.hwnd.0 as isize))).collect();
+        if !new.is_empty() || Instant::now() > end {
+            break new;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if new.is_empty() {
+        assert!(!wine, "Wine's explorer showed no window for {downloads:?}");
+        eprintln!("note: no new window seen for the Downloads folder (an Explorer window may have been reused)");
+    }
+    for w in &new {
+        unsafe {
+            let _ = PostMessageW(Some(w.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn by_id(t: &[AxElement], id: &str) -> Option<AxElement> {
     t.iter().find(|e| e.id.as_deref() == Some(id)).cloned()
 }
@@ -524,6 +572,7 @@ fn windows_client_on_a_desktop() {
     drop(monitor);
 
     drive_mode(&mut apps);
+    open_by_name(wine);
 
     // Whole sessions against the brain with the scripted fake model.
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("win-e2e-{}", std::process::id()));

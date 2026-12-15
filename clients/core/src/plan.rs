@@ -59,7 +59,7 @@ impl fmt::Display for PlannedEvent {
     }
 }
 
-/// Events for a pixel line. Element lines go through accessibility instead.
+/// Events for a pixel or key line. Element and open lines post no events.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
     let at = |x, y| map.to_global(x, y).map(|(x, y)| MouseMove { x, y });
@@ -84,9 +84,12 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Hold { key } => vec![KeyDown { key: key.clone() }],
         Line::Release { key } => vec![KeyUp { key: key.clone() }],
         Line::Wait { ms } => vec![Sleep { ms: *ms }],
-        Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. } | Line::NoInput { .. } => {
-            vec![]
-        }
+        // Element lines go through accessibility, open through the client's opener.
+        Line::PressElement { .. }
+        | Line::TypeElement { .. }
+        | Line::FocusElement { .. }
+        | Line::Open { .. }
+        | Line::NoInput { .. } => vec![],
     })
 }
 

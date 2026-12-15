@@ -73,6 +73,27 @@ pub trait Monitor {
     fn poll(&mut self) -> Vec<UserEvent>;
 }
 
+/// What `open "name"` stands for on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    /// "app", "site" or "folder": the only part the brain is told.
+    pub kind: &'static str,
+    /// What gets opened: an app's id, a web address or a folder. Stays here.
+    pub target: String,
+    /// The name it was found under, for the dry-run plan and the local log.
+    pub label: String,
+}
+
+/// Opens an installed app, a website or a folder by name: the `open "name"`
+/// line, without the pointer or the keyboard.
+pub trait Opener {
+    /// What `name` stands for, opening nothing. `Err("open_not_found")` when
+    /// nothing matches.
+    fn resolve(&mut self, name: &str) -> Result<Opened, String>;
+    /// Open it in front of the user. Returns `observed.via`.
+    fn launch(&mut self, what: &Opened) -> Result<&'static str, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
@@ -81,4 +102,6 @@ pub struct Backends {
     pub probe: Box<dyn ProcessProbe>,
     /// None when nothing can listen for Esc twice: only dry-run may run then.
     pub monitor: Option<Box<dyn Monitor>>,
+    /// None when this client cannot open things by name (`open_unavailable`).
+    pub open: Option<Box<dyn Opener>>,
 }

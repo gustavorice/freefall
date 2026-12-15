@@ -167,6 +167,51 @@ fn taking_over_releases_what_the_agent_holds_in_drive_mode() {
 }
 
 #[test]
+fn open_is_found_in_a_dry_run_opened_in_drive_and_never_leaves_a_bound_app() {
+    // A dry run finds it and opens nothing. No frame is needed: there is no point.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let r = command(&mut brain, &mut c, json!([
+        {"cmd_id": "c1", "line": "open \"YouTube\"", "mode": "dry-run"},
+        {"cmd_id": "c2", "line": "open \"Downloads\"", "mode": "dry-run"},
+        {"cmd_id": "c3", "line": "open \"Nothing Like It\"", "mode": "dry-run"},
+    ]));
+    assert_eq!(r[0]["observed"], json!({"via": "dry-run", "open": "site"}), "the brain hears the kind only");
+    assert_eq!(r[1]["observed"], json!({"via": "dry-run", "open": "folder"}));
+    assert_eq!(r[2]["error"], json!("open_not_found"));
+    assert!(h.opened.borrow().is_empty(), "a dry run opens nothing");
+    assert!(c.log.iter().any(|l| l == "open site YouTube"), "{:?}", c.log);
+
+    // Drive opens it in front, with the user's consent only, and posts no input.
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, |cfg| cfg.drive_consent = true);
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "open \"notepad\"", "mode": "drive"}]));
+    assert_eq!(r[0]["observed"], json!({"via": "shell", "open": "app"}));
+    assert_eq!(h.opened.borrow()[0].target, "notepad.exe");
+    assert!(h.posted.borrow().is_empty(), "no pointer, no keys");
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "open \"notepad\"", "mode": "drive"}]));
+    assert_eq!(r[0]["error"], json!("bad_command: drive needs consent"));
+    assert!(h.opened.borrow().is_empty());
+
+    // A session bound to one app opens nothing else.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "open \"notepad\"", "mode": "background"}]));
+    assert_eq!(r[0]["error"], json!("off_target_app"));
+    assert!(h.opened.borrow().is_empty());
+
+    // A client without an opener says so.
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, _) = fakes::backends(None);
+    backends.open = None;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "open \"notepad\"", "mode": "dry-run"}]));
+    assert_eq!(r[0]["error"], json!("open_unavailable"));
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([button("Search", [600, 300, 80, 30], true), button("Later", [100, 100, 80, 30], false)]);

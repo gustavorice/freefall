@@ -21,11 +21,13 @@
 //!
 //! Wherever it can, the code is pure and tested on any OS: [`target`] picks
 //! the app `--private NAME` means, [`uia`] maps elements and hit tests,
-//! [`keys`] maps keys for drive mode, [`app`] holds the Drop, the settings
-//! and the worker that runs sessions.
+//! [`keys`] maps keys for drive mode, [`launch`] finds the app, website or
+//! folder `open "name"` means, [`app`] holds the Drop, the settings and the
+//! worker that runs sessions.
 
 pub mod app;
 pub mod keys;
+pub mod launch;
 pub mod target;
 pub mod uia;
 #[cfg(windows)]

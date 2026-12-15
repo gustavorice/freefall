@@ -69,6 +69,8 @@ fn x11_backends() -> Result<Backends, String> {
         input: Box::new(a11y::AtspiInput(atspi)),
         probe: Box::new(proc::ProcProbe),
         monitor,
+        // AT-SPI acts inside the bound app only: nothing opens other apps.
+        open: None,
     })
 }
 
