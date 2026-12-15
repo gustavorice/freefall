@@ -35,13 +35,15 @@ The brain and the macOS client will later move to `brain/` and
 | macOS client | `make app` | `make test-macos` |
 | Windows client | `make build-clients` | `make test-windows` |
 | Linux client | `make build-clients` | `make test-linux` |
+| Linux client on a real X server | | `make test-linux-e2e` (Xvfb, AT-SPI and GTK 3 fixture apps; Linux only) |
 | All Rust clients | | `make test-clients` (adds end-to-end runs against the real brain with the fake model) |
 | Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
 | Everything | | `make test-all` |
 
 Every client test runs on any OS. The OS seams (capture, accessibility,
 input, process identity) have fakes that never capture the real screen or
-touch the real pointer or keyboard.
+touch the real pointer or keyboard. The Linux end-to-end test is the
+exception: it runs the real backends, on a private Xvfb it starts and stops.
 
 Try a client against a local brain with the fakes:
 
@@ -91,18 +93,27 @@ Windows, in order:
    a modifier; low-level hooks for Esc twice and user takeover.
 6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
 
-Linux, in order:
+Linux, in order (X11 works: what it does and its limits are in
+`README.md`):
 
-1. X11: the window list (`_NET_WM_PID` plus the /proc start time), full-screen
-   capture from the root window, Private mode from the target's windows only.
-2. Accessibility over AT-SPI, only the application whose pid is the target,
-   then `atspi::to_ax`.
-3. Act without the pointer: Action, EditableText, Component.GrabFocus.
+1. Done: X11. The window list (the XRes client pid, else `_NET_WM_PID`, plus
+   the /proc start time), full-screen capture from the root window, Private
+   mode from the target's windows only (their Composite pixmaps under a
+   compositing window manager, else the screen with other apps painted
+   black).
+2. Done: accessibility over AT-SPI, only the application whose pid is the
+   target, then `atspi::to_ax`.
+3. Done: act without the pointer with Action and EditableText. Focus is
+   virtual: Component.GrabFocus would raise the window and take the user's
+   keyboard.
 4. Wayland: the ScreenCast portal (monitor or window source) with PipeWire,
    and the RemoteDesktop portal for drive mode.
-5. Esc twice: XInput2 on X11, the GlobalShortcuts portal on Wayland.
-6. An end-to-end test with Xvfb, at-spi2-core and a GTK fixture app, then an
-   AppImage with the brain.
+5. Esc twice: done on X11 (XInput2 raw events); the GlobalShortcuts portal on
+   Wayland.
+6. Done: an end-to-end test with Xvfb, at-spi2-core and GTK fixture apps, in
+   CI. Next: an AppImage with the brain.
+7. Drive mode on X11 with XTest, once the safety gate knows Linux shortcuts
+   (its confirm and safe key lists are the Mac's).
 
 ## Credit
 

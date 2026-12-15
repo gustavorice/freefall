@@ -12,6 +12,24 @@ pub fn start_time_from_stat(stat: &str) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// The names an app instance goes by in /proc: its command name (`comm`)
+/// and the file name of its executable. Empty on other systems.
+pub fn names(pid: u32) -> Vec<String> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        out.push(comm.trim_end_matches('\n').to_string());
+    }
+    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
+        && let Some(name) = exe.file_name().and_then(|n| n.to_str())
+    {
+        out.push(name.trim_end_matches(" (deleted)").to_string());
+    }
+    out
+}
+
 /// Reads /proc on Linux; on other systems it knows no process.
 pub struct ProcProbe;
 
@@ -35,5 +53,14 @@ mod tests {
         assert_eq!(start_time_from_stat(stat), Some(987654));
         assert_eq!(start_time_from_stat("garbage"), None);
         assert_eq!(start_time_from_stat("1 (x) S 1 2"), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn this_process_is_known_by_name_and_start_time() {
+        let me = std::process::id();
+        assert!(ProcProbe.start_time(me).is_some());
+        assert!(!names(me).is_empty());
+        assert_eq!(ProcProbe.start_time(u32::MAX), None);
     }
 }

@@ -3,13 +3,14 @@
 //! keyboard, so the whole client is testable on a Mac.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Monitor};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -61,6 +62,10 @@ impl Capture for FakeCapture {
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
         Ok(Frame { jpeg: FIXTURE_JPEG.to_vec(), width: FIXTURE_SIZE[0], height: FIXTURE_SIZE[1], owner })
+    }
+    /// Any name finds the fake target, when there is one.
+    fn find_target(&mut self, name: &str) -> Result<TargetBinding, String> {
+        self.owner.ok_or(format!("no app named {name} (the fakes have no target)"))
     }
 }
 
@@ -114,6 +119,18 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// User input a test queues; the session drains it like an OS monitor.
+#[derive(Default)]
+pub struct FakeMonitor {
+    pub queue: Rc<RefCell<VecDeque<UserEvent>>>,
+}
+
+impl Monitor for FakeMonitor {
+    fn poll(&mut self) -> Vec<UserEvent> {
+        self.queue.borrow_mut().drain(..).collect()
+    }
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
@@ -122,6 +139,8 @@ pub struct FakeHandles {
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    /// Queue user input here; the session reads it before each command.
+    pub user_input: Rc<RefCell<VecDeque<UserEvent>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -136,6 +155,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let monitor = FakeMonitor::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -143,9 +163,16 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),
         alive: probe.alive.clone(),
+        user_input: monitor.queue.clone(),
     };
     (
-        Backends { capture: Box::new(capture), ax: Box::new(ax), input: Box::new(input), probe: Box::new(probe) },
+        Backends {
+            capture: Box::new(capture),
+            ax: Box::new(ax),
+            input: Box::new(input),
+            probe: Box::new(probe),
+            monitor: Some(Box::new(monitor)),
+        },
         handles,
     )
 }

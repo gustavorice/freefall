@@ -11,7 +11,7 @@
 //! everything under them are never listed. The OS crates normalize roles
 //! (UI Automation control types, AT-SPI roles) before calling in here.
 
-use crate::protocol::AxElement;
+use crate::protocol::{AxElement, DisplayInfo};
 
 /// One app instance. A pid alone can be reused; the start time pins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,6 +57,8 @@ pub struct CapturePlan {
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// Private mode: the only app instance whose pixels the frame may hold.
+    pub owner: Option<TargetBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +81,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None });
+            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None, owner: None });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,7 +103,26 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
+    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine), owner: Some(binding) })
+}
+
+/// The display showing the largest part of `binding`'s on-screen windows,
+/// or None when no display shows any of them.
+pub fn display_for(binding: TargetBinding, windows: &[WindowInfo], displays: &[DisplayInfo]) -> Option<u32> {
+    let mut best: Option<(f64, u32)> = None;
+    for d in displays {
+        let bounds = [d.origin[0], d.origin[1], d.width_pt, d.height_pt];
+        let area: f64 = windows
+            .iter()
+            .filter(|w| w.owner == binding && w.on_screen)
+            .filter_map(|w| intersect(w.rect, bounds))
+            .map(|r| r[2] * r[3])
+            .sum();
+        if area > 0.0 && best.is_none_or(|(a, _)| area > a) {
+            best = Some((area, d.id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 /// Answers whether a pid is still the same process.
@@ -254,7 +275,7 @@ mod tests {
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
         let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
+        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None, owner: None });
     }
 
     #[test]
@@ -270,9 +291,21 @@ mod tests {
         let plan = plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows).unwrap();
         assert_eq!(plan.region, [92.0, 92.0, 616.0, 316.0]);
         assert_eq!(plan.windows, Some(2));
+        assert_eq!(plan.owner, Some(APP));
         assert_eq!(plan.keep.unwrap().len(), 2);
         // Only other apps' windows, or the target minimized: nothing at all.
         assert_eq!(plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]), Err(Refusal::NoTargetWindow));
+    }
+
+    #[test]
+    fn private_mode_uses_the_display_that_shows_the_target() {
+        let display = |id, x| DisplayInfo { id, width_pt: 1920.0, height_pt: 1080.0, scale: 1.0, origin: [x, 0.0] };
+        let displays = [display(1, 0.0), display(2, 1920.0)];
+        let win = |owner, x, w, on_screen| WindowInfo { owner, rect: [x, 100.0, w, 500.0], on_screen };
+        let windows = [win(APP, 1800.0, 400.0, true), win(OTHER, 0.0, 1920.0, true), win(APP, 100.0, 900.0, false)];
+        assert_eq!(display_for(APP, &windows, &displays), Some(2), "more of it on the second display");
+        assert_eq!(display_for(OTHER, &windows, &displays), Some(1));
+        assert_eq!(display_for(REUSED, &windows, &displays), None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub struct Accessible {
     pub role_name: String,
     pub name: String,
     pub description: String,
+    /// AccessibleId: a stable id the app gives the element, if any.
+    pub id: String,
     /// Text interface contents; never read for protected text.
     pub text: Option<String>,
     /// STATE_ENABLED / STATE_SENSITIVE.
@@ -52,7 +54,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         title: some(&a.name),
         label: some(&a.description),
         placeholder: None,
-        id: None,
+        id: some(&a.id),
         value: if secure { None } else { a.text.clone() },
         enabled: a.enabled,
         secure,
@@ -76,9 +78,13 @@ mod tests {
         let mut pw = acc("password text", "Password", [0, 30, 100, 20]);
         pw.text = Some("secret".into());
         let mut win = acc("frame", "Login", [0, 0, 300, 200]);
-        win.children = vec![acc("entry", "User", [0, 0, 100, 20]), pw, acc("push button", "Log in", [0, 60, 80, 20])];
+        let mut login = acc("push button", "Log in", [0, 60, 80, 20]);
+        login.id = "login-button".into();
+        win.children = vec![acc("entry", "User", [0, 0, 100, 20]), pw, login];
         let node = to_ax(&win, app);
         assert!(node.children[1].secure && node.children[1].value.is_none());
+        assert_eq!(node.children[2].id.as_deref(), Some("login-button"));
+        assert_eq!(node.children[0].id, None);
         let (table, _) = element_table(&[node], app, [300, 200]);
         let names: Vec<_> = table.iter().map(|e| e.title.clone().unwrap()).collect();
         assert_eq!(names, ["User", "Log in"]);

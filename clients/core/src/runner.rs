@@ -1,21 +1,27 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//! freefall-linux [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+//!                [--mode dry-run|background] [--private NAME] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
-//! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! captured or touched. Without `--fake` the OS backends are used (Linux on
+//! X11; the Windows backends are not built yet). Drive mode needs the app's
+//! consent flow, so this headless runner refuses it.
+//! `--private NAME` binds the session to one running app instance, which the
+//! capture backend looks up (`pid:N`, or a name it matches). Modes other than
+//! dry-run need a monitor that listens for Esc twice. A headless client
+//! denies every confirmation.
 
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
-use crate::privacy::{CaptureScope, TargetBinding};
+use crate::privacy::{self, CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::Decision;
 use crate::session::{Client, ClientConfig};
 use crate::transport::WsTransport;
 
@@ -51,7 +57,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
@@ -91,11 +97,19 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
 }
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
-pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
+pub fn run(client_name: &str, a: &Args, mut backends: Backends) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    if a.mode != Mode::DryRun && backends.monitor.is_none() {
+        return Err("nothing listens for Esc twice here, so only --mode dry-run can run".into());
+    }
+    let displays = backends.capture.displays();
+    let first = displays.first().map(|d| d.id).unwrap_or(1);
+    cfg.scope = CaptureScope::FullScreen { display: first };
     if let Some(name) = &a.private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: name.clone() };
+        let binding = backends.capture.find_target(name)?;
+        let display = privacy::display_for(binding, &backends.capture.windows(), &displays).unwrap_or(first);
+        cfg.scope = CaptureScope::Private { display, binding, name: name.clone() };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -109,6 +123,9 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
     let mut last_frame = Instant::now();
     let mut ended = a.text.is_none();
     while Instant::now() < deadline && !ended {
+        if c.poll_user_input()? == Decision::KillAll || c.stopped() {
+            break;
+        }
         if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(200))?
             && matches!(t.state.as_str(), "done" | "stopped")
         {
@@ -123,7 +140,9 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
         out.push(format!("{} ok={} {}", r.cmd_id, r.ok, r.error.clone().unwrap_or_default()));
     }
     out.extend(c.said.iter().map(|s| format!("say: {s}")));
-    if !ended {
+    if c.stopped() {
+        out.push("stopped: Esc pressed twice".into());
+    } else if !ended {
         out.push("timed out before the task ended".into());
     }
     Ok(out)

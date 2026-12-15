@@ -14,6 +14,7 @@ from PIL import Image
 from .. import instant
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
+from ..brain.prompt import platform_of
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -79,6 +80,8 @@ class Session:
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
+        # The OS the planner operates, from session.create's client name.
+        self.platform = "macos"
         # What the client's frames show: "screen" (the whole display, the
         # default) or "app" (Private mode: only target_app's windows, masked
         # and cropped). The pointer lane needs "app": it never sees the whole
@@ -179,6 +182,7 @@ class Session:
             d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int
         }
         self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
+        self.platform = platform_of(data.get("client"))
         target = data.get("target_app")
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
@@ -428,6 +432,7 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                platform=self.platform,
             ),
         )
         if self.state:

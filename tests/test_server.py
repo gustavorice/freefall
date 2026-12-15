@@ -202,6 +202,29 @@ def test_stale_replans(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("name, words", [("freefall-linux/0.1", "a Linux computer"), ("Freefall.app/0.2", "a macOS computer"),
+                                          (None, "a macOS computer")])
+def test_the_client_name_picks_the_planner_prompt(monkeypatch, name, words):
+    seen = []
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kw):
+            seen.append(messages[0])
+            yield 'done "ok"'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client(**({"client": name} if name else {})) as (ws, s):
+            await send(ws, "input.text.append", text="test")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+            assert s.platform == ("linux" if name and "linux" in name else "macos")
+
+    asyncio.run(run())
+    assert seen and seen[0].role == "system" and f"operates {words}" in seen[0].content
+
+
 def test_wire_gate_honors_risk_check_off_in_dry_run_only():
     decider = FakeDecider({"risk": 4})
     s = Session(Config(decider="fake", risk_check="off"))

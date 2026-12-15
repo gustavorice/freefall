@@ -4,6 +4,7 @@
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -22,10 +23,16 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
-    /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
+    /// Capture what `plan` allows: its region, masked to `plan.keep` when set,
+    /// and in Private mode only pixels of `plan.owner`'s own windows.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// The running app instance `name` stands for (`pid:N`, or a name the
+    /// backend matches against its windows' apps), to bind Private mode to.
+    fn find_target(&mut self, name: &str) -> Result<TargetBinding, String> {
+        Err(format!("this capture backend cannot look up an app by name ({name})"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +60,19 @@ pub trait Input {
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
 }
 
+/// The user's own keyboard and pointer, seen by an OS monitor while the
+/// session runs: Esc twice stops everything, other input takes over.
+pub trait Monitor {
+    /// Events since the last call, oldest first. Never blocks.
+    fn poll(&mut self) -> Vec<UserEvent>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    /// None when nothing can listen for Esc twice: only dry-run may run then.
+    pub monitor: Option<Box<dyn Monitor>>,
 }

@@ -60,6 +60,8 @@ class BrainConfig:
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
     guide: bool = False
+    # The OS the planner operates: "macos" or "linux" (prompt.platform_of).
+    platform: str = "macos"
 
 
 @dataclass
@@ -503,7 +505,7 @@ class Brain:
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+                               guide=self.cfg.guide, platform=self.cfg.platform)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

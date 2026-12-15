@@ -1,32 +1,79 @@
 //! Freefall client for Linux.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Linux backends:
+//! `freefall-client-core`. This crate adds the Linux backends, for X11
+//! sessions:
 //!
-//! - X11: full screen from the root window; Private mode composites only the
-//!   bound process's top-level windows (XComposite, `_NET_WM_PID` plus the
-//!   /proc start time). Drive-mode input with XTest.
-//! - Wayland: the xdg-desktop-portal ScreenCast picker. Full screen is a
-//!   monitor source; Private mode a window source, so the compositor sends
-//!   that one window only. Drive-mode input through the RemoteDesktop portal,
-//!   which asks the user first.
-//! - Accessibility on both: AT-SPI over D-Bus, the target's application only
-//!   ([`atspi`]). Background mode acts through AT-SPI actions (Action,
-//!   EditableText, Component.GrabFocus), never the pointer.
+//! - Capture ([`x11`]): full screen from the root window. Private mode reads
+//!   only the bound app instance's windows (owners from the X server's XRes,
+//!   pinned with the /proc start time): from each window's own pixmap under
+//!   a compositing manager, else only the parts no other app's window covers.
+//! - Accessibility ([`a11y`]): AT-SPI over D-Bus ([`dbus`]), the target's
+//!   application only. Background mode acts through it (Action,
+//!   EditableText): no input events, so the pointer and the keyboard focus
+//!   stay the user's.
+//! - Esc twice: XInput2 raw events ([`x11::InputMonitor`]).
 //!
-//! The real backends are not built yet: [`real_backends`] says so, and the
-//! binary runs with `--fake` until they are.
+//! Wayland (the ScreenCast and RemoteDesktop portals) and drive mode (XTest)
+//! come later.
 
+pub mod a11y;
 pub mod atspi;
+pub mod dbus;
 pub mod display;
+pub mod image;
 pub mod proc;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 use freefall_client_core::backend::Backends;
 
 pub const CLIENT_NAME: &str = "freefall-linux/0.1";
 
-/// The Linux backends. Not built yet: the Linux client's first task.
+const WAYLAND: &str = "Wayland sessions are not supported yet: log in to an X11 session \
+                       (\"Ubuntu on Xorg\", \"GNOME on Xorg\", Xfce, MATE...), or run with --fake";
+
+/// The backends of this session's display server.
 pub fn real_backends() -> Result<Backends, String> {
-    let server = display::detect(&|k| std::env::var(k).ok());
-    Err(format!("the real Linux backends are not built yet ({server:?} session); run with --fake"))
+    match display::detect(&|k| std::env::var(k).ok()) {
+        display::DisplayServer::X11 => x11_backends(),
+        display::DisplayServer::Wayland => Err(WAYLAND.into()),
+        display::DisplayServer::None => Err("no graphical session (DISPLAY is not set); run with --fake".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_backends() -> Result<Backends, String> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use freefall_client_core::backend::Monitor;
+
+    let capture = x11::X11::connect()?;
+    if !capture.owners_from_server() {
+        eprintln!("freefall-linux: the X server has no XRes: window owners come from _NET_WM_PID, which apps set themselves");
+    }
+    let address = a11y::bus_address(capture.root_string("AT_SPI_BUS"))
+        .map_err(|e| eprintln!("freefall-linux: {e}: no element table, and background mode cannot act"))
+        .ok();
+    let atspi = Rc::new(RefCell::new(a11y::Atspi::new(address)));
+    let monitor = match x11::InputMonitor::start() {
+        Ok(m) => Some(Box::new(m) as Box<dyn Monitor>),
+        Err(e) => {
+            eprintln!("freefall-linux: {e}: nothing can watch for Esc twice, so only dry-run can run");
+            None
+        }
+    };
+    Ok(Backends {
+        capture: Box::new(capture),
+        ax: Box::new(a11y::AtspiAx(atspi.clone())),
+        input: Box::new(a11y::AtspiInput(atspi)),
+        probe: Box::new(proc::ProcProbe),
+        monitor,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_backends() -> Result<Backends, String> {
+    Err("the Linux backends run on Linux only; run with --fake".into())
 }

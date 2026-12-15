@@ -20,6 +20,14 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+# JPEG screen frames: pure Rust, no dependencies. 0.6.1 keeps rust-version
+# 1.85 (0.7 needs 1.87).
+jpeg-encoder = "=0.6.1"
+# X11 for the Linux client, pure Rust (no libxcb): RandR monitors, XRes client
+# pids, Composite for Private mode, XInput2 raw events for Esc twice.
+# D-Bus (AT-SPI) is a small synchronous client in clients/linux/src/dbus.rs
+# instead of zbus, which would add an async runtime and about 90 crates.
+x11rb = { version = "=0.14.0", default-features = false, features = ["randr", "res", "composite", "xinput"] }
 
 [profile.release]
 lto = true

@@ -84,22 +84,83 @@ point #N "label"          (point at element #N; exact, use it whenever the eleme
 """
 
 
-def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
+def _edited(text: str, edits: list[tuple[str, str]]) -> str:
+    """Apply (old, new) edits, each to exactly one place: a change to the
+    macOS prompt that an edit no longer matches fails here, at import."""
+    for old, new in edits:
+        if text.count(old) != 1:
+            raise ValueError(f"prompt edit does not match exactly once: {old[:60]!r}")
+        text = text.replace(old, new)
+    return text
+
+
+# Linux clients (freefall-linux) act only through accessibility (AT-SPI), in
+# the target app, without the user's pointer or keyboard; they offer no drive
+# mode. Their prompt lists only what that can do: the commands it refuses
+# (other keys, right and double clicks, drags, scrolls, hold) are left out.
+LINUX_SYSTEM_PROMPT = _edited(SYSTEM_PROMPT, [
+    ("operates a macOS computer", "operates a Linux computer"),
+    ("move X Y\n", ""),
+    ("click X Y [left|right|middle] [xN]\n", "click X Y                 (a single left click)\n"),
+    ("double X Y\n", ""),
+    ("drag X1 Y1 X2 Y2\n", ""),
+    ("scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)\n", ""),
+    # The text goes in as text: a \n is a new line, never a return key.
+    ('type "text"               (types into the focused field; \\n for newline)\n',
+     'type "text"               (types into the field you last clicked or focused)\n'),
+    ("press KEY[+KEY]           (e.g. press cmd+l, press return, press cmd+shift+t)\n",
+     "press return              (submits or confirms the field you typed into)\n"),
+    ("hold KEY | release KEY    (modifiers only, release what you hold)\n", ""),
+    ("hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)\n",
+     ""),
+    ("- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.\n",
+     "- You act through the app's accessibility interface, not the mouse and keyboard: other keys and shortcuts, right"
+     " and double clicks, drags and scrolls are refused, so never write them. Reach things by clicking them instead.\n"),
+    ("- Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return.\n",
+     "- Menus are inside the app's window (a menu bar, or a menu button in the header bar): click the menu, end the turn,"
+     " then click the item.\n"),
+])
+LINUX_GUIDE_PROMPT = _edited(GUIDE_PROMPT, [("on their Mac", "on their computer")])
+LINUX_POINT_PROMPT = _edited(POINT_PROMPT, [
+    ("(one short mouse step: click, double click, right click, drag or scroll; a fast pointer model finds the target and acts)",
+     "(one left click: a fast pointer model finds the target and clicks it)"),
+])
+
+
+def platform_of(client: object) -> str:
+    """The OS the planner operates, from session.create's client name:
+    "freefall-linux/0.1" -> "linux". Every other client (the Mac app; the
+    Windows client has no real backends yet) gets the macOS prompt."""
+    if isinstance(client, str) and client.split("/", 1)[0].strip().lower() == "freefall-linux":
+        return "linux"
+    return "macos"
+
+
+def system_prompt(
+    space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False,
+    platform: str = "macos",
+) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
+    platform: "macos" (the default) or "linux" (see platform_of).
     """
-    prompt = GUIDE_PROMPT if guide else SYSTEM_PROMPT
+    linux = platform == "linux"
+    if guide:
+        prompt = LINUX_GUIDE_PROMPT if linux else GUIDE_PROMPT
+    else:
+        prompt = LINUX_SYSTEM_PROMPT if linux else SYSTEM_PROMPT
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     if guide:
         return prompt + (GUIDE_ELEMENT_PROMPT if elements else "")
-    return prompt + (ELEMENT_PROMPT if elements else "") + (POINT_PROMPT if pointer else "")
+    point = LINUX_POINT_PROMPT if linux else POINT_PROMPT
+    return prompt + (ELEMENT_PROMPT if elements else "") + (point if pointer else "")
 
 
 def build_context(

@@ -56,7 +56,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
+.PHONY: venv test-all test-brain test-protocol test-clients test-windows test-linux test-linux-e2e test-macos build-clients
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
@@ -80,6 +80,13 @@ test-windows:
 
 test-linux:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
+
+# The Linux client on a private Xvfb with GTK fixture apps (needs xvfb, dbus,
+# at-spi2-core, python3-gi, gir1.2-gtk-3.0; xdotool, openbox, xcompmgr when there).
+# The fixture runs on the system Python, which has PyGObject (python3-gi).
+GTK_PY ?= /usr/bin/python3
+test-linux-e2e: venv
+	FREEFALL_LINUX_E2E=1 FREEFALL_PYTHON=$(abspath $(PY)) FREEFALL_GTK_PYTHON=$(GTK_PY) cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux --test x11_e2e -- --nocapture
 
 test-macos:
 	app/scripts/test.sh

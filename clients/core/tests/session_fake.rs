@@ -1,7 +1,7 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
@@ -188,6 +188,53 @@ fn escape_twice_nacks_and_stops_every_later_command() {
     assert_eq!(r[0]["ok"], json!(false));
     assert!(h.posted.borrow().is_empty());
     assert!(!c.capture_once().unwrap());
+}
+
+#[test]
+fn monitor_input_interrupts_the_batch_except_in_background_mode() {
+    // Dry-run: the agent is busy, the user's click NACKs the batch and fails the rest of it.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    h.user_input.borrow_mut().push_back(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 1.0 });
+    brain.say("computer.commands", json!({"cmds": [
+        {"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"},
+        {"cmd_id": "c2", "line": "click 20 20", "frame_seq": 1, "mode": "dry-run"}]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack"), json!({"scope": "user-input", "cmd_ids": ["c1", "c2"], "released": []}));
+    let r = brain.expect("computer.command.results")["results"].clone();
+    assert_eq!((r[0]["ok"].clone(), r[1]["ok"].clone()), (json!(false), json!(false)), "{r}");
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c3", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]));
+    assert_eq!(r[0]["ok"], json!(true), "the next batch runs again");
+
+    // Background: the user keeps working in other apps; only Esc twice counts.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    h.user_input.borrow_mut().push_back(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 1.0 });
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]));
+    assert_eq!(r[0]["ok"], json!(true));
+    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    h.user_input.borrow_mut().extend([esc(2.0), esc(2.3)]);
+    brain.say("computer.commands", json!({"cmds": [{"cmd_id": "c2", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(brain.expect("computer.command.results")["results"][0]["ok"], json!(false));
+    assert!(c.stopped());
+    assert_eq!(h.posted.borrow().len(), 3, "only the first click was posted");
+}
+
+#[test]
+fn wait_waits_when_acting_and_not_in_dry_run() {
+    let (mut c, mut brain, _) = session(Mode::Background, true);
+    let t0 = Instant::now();
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "w", "line": "wait 300", "mode": "background"}]));
+    assert!(t0.elapsed() >= Duration::from_millis(300));
+    assert_eq!(r[0]["observed"]["via"], json!("noop"));
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let t0 = Instant::now();
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "w", "line": "wait 5000", "mode": "dry-run"}]));
+    assert!(t0.elapsed() < Duration::from_millis(1000) && r[0]["ok"] == json!(true));
 }
 
 #[test]

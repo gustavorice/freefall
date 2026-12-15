@@ -60,6 +60,8 @@ pub struct Client<T: Transport> {
     table_serial: u32,
     arbiter: InputArbiter,
     in_flight: Vec<String>,
+    /// The user's input interrupted the current batch of commands.
+    interrupted: bool,
     stopped: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
@@ -86,6 +88,7 @@ impl<T: Transport> Client<T> {
             table_serial: 0,
             arbiter: InputArbiter::new(),
             in_flight: Vec::new(),
+            interrupted: false,
             stopped: false,
             log: Vec::new(),
             said: Vec::new(),
@@ -249,6 +252,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
+                self.interrupted = false;
                 let results: Vec<CommandResult> = c.cmds.iter().map(|c| self.execute(c)).collect();
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
@@ -289,10 +293,15 @@ impl<T: Transport> Client<T> {
     }
 
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
-        if self.stopped {
-            return Err("bad_command: stopped by the user".into());
-        }
+        self.poll_user_input()?;
+        self.check_not_stopped()?;
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Wait { ms } = line {
+            if self.cfg.mode != Mode::DryRun {
+                self.wait(Duration::from_millis(ms))?;
+            }
+            return Ok(json!({ "via": "noop" }));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -360,14 +369,57 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": via, "element": read_back }))
     }
 
+    fn check_not_stopped(&self) -> Result<(), String> {
+        if self.stopped {
+            return Err("bad_command: stopped by the user".into());
+        }
+        if self.interrupted {
+            return Err("bad_command: interrupted by the user's input".into());
+        }
+        Ok(())
+    }
+
+    /// `wait MS`, watching the user's input so Esc twice ends it early.
+    fn wait(&mut self, d: Duration) -> Result<(), String> {
+        let end = Instant::now() + d;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+            self.poll_user_input()?;
+            self.check_not_stopped()?;
+        }
+    }
+
+    /// Read the OS input monitor and act on what the user did. Call it often
+    /// while the session runs; commands call it before they act.
+    pub fn poll_user_input(&mut self) -> Result<Decision, String> {
+        let Some(events) = self.b.monitor.as_mut().map(|m| m.poll()) else { return Ok(Decision::Ignore) };
+        let mut strongest = Decision::Ignore;
+        for e in events {
+            match self.on_user_event(e)? {
+                Decision::KillAll => strongest = Decision::KillAll,
+                Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
+                _ => {}
+            }
+        }
+        Ok(strongest)
+    }
+
     /// Feed one user input event from the OS monitor. Esc twice stops the
-    /// session for good; other user input NACKs what is in flight.
+    /// session for good; other user input NACKs what is in flight, except in
+    /// Background mode, where the user keeps working in other apps.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let busy = !self.in_flight.is_empty();
+        let busy = self.cfg.mode != Mode::Background && !self.in_flight.is_empty();
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.interrupted = true;
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 NackScope::Escape
