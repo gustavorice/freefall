@@ -123,6 +123,10 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// Kept by the client across its sessions: the brain then shows the
+    /// planner what the earlier requests of the conversation did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

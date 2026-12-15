@@ -68,6 +68,17 @@ waits there between steps, and goes back when the request is over.
   ms-settings.
 - Drive mode never presses Win+L (it would lock the computer): the AI is told
   so, and the client refuses it however the keys come.
+- One run of the app is one conversation: the brain keeps its last six
+  requests in memory (what was asked, done and said; never on disk, and
+  forgotten after an hour without requests). So "pesquisa um jogo na Steam"
+  right after "abre a Steam" searches in the Steam app, and "sim, pode" answers
+  the question it just asked. A question or a request for advice ("me
+  recomenda um jogo") is answered in the bubble, which stays long enough to
+  read. A long task ("otimiza meu computador") is planned as steps, with up to
+  30 turns and 10 minutes: for upkeep the AI uses Windows Settings (temporary
+  files, startup apps, Windows Update) and never uninstalls apps or deletes
+  your files unless you ask for that. When a request ends without finishing,
+  the bubble says why: out of steps, out of time, a key the AI refused.
 - The first start opens Settings: pick the AI and its model, and paste its
   key. Keys go to the Windows Credential Manager, never to a file, and leave
   it only for the brain process the app starts. Voice needs a speech-to-text

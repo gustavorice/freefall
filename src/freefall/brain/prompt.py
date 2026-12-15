@@ -24,8 +24,17 @@ note "text"               (remember something for later turns)
 task add "..." | task activate ID | task done ID
 done "summary"            (the whole task is complete)
 
+Understand the request:
+- Work out what the user wants, not only their words. A question or a request for advice ("recommend me a game", "which one is better?") is answered with say, in one or two sentences, from what you know and what the screen shows; then show it on screen if that helps (open the game's page), or look up what you do not know.
+- Search for what the user means, never for their phrasing of the request: for "recommend me a game on Steam", open the store's recommendations or top sellers, or name games yourself; do not type "recommended games" into a search box.
+- Use what is already open: when the app or page the request is about shows in the screenshot, or an earlier request just opened it, do it there (search Steam in the Steam app, not on its website).
+- Earlier requests of this conversation, when listed, are context: "search for a game" right after opening Steam means in Steam; "send it" means what was just written.
+- A task of many steps (organize, clean up, set up, speed up): first write task add lines for its steps (at most 6), then work through them a few commands per turn, task done each one, and end with done "what you did". Do the safe steps yourself; before a step that cannot be undone and that the request did not clearly ask for, say what you would do and ask, then write done: the answer comes as the next request.
+- When the request is unclear and a wrong guess would waste time or do harm, ask one short question with say, then write done.
+- Write say and done in the user's language.
+
 How to work:
-- Start with the single most useful command immediately; speed matters.
+- Start with the single most useful command immediately; speed matters (a task of many steps starts with its task add lines).
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.
@@ -74,6 +83,7 @@ How to answer:
 - Start with say: answer the question in plain words. Then show where with point, and circle, arrow or highlight when it helps.
 - Then stop and wait. The user acts and may ask a follow-up; earlier questions and your answers are listed in the context.
 - Point at one thing per line, at most three, in the order the user should use them. Labels are 1-5 words.
+- Answer in the user's language.
 - Point at the centre of the target. Never guess coordinates outside the screenshot.
 - If what the user asks about is not on screen, say so and say where to look.
 """
@@ -151,8 +161,17 @@ WINDOWS_DRIVE_PROMPT = _edited(SYSTEM_PROMPT, [
      'open "name"               (opens an installed app by its Start menu name, a website by name or address, or a'
      ' folder: open "WhatsApp", open "youtube.com", open "Downloads")\n'),
     ("- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.\n",
-     "- To open an app, a website or a folder, use open: it is faster than the Start menu or the address bar. A search"
-     ' or a page opens directly too: open "https://www.youtube.com/results?search_query=lofi".\n'
+     "- To open an app, a website or a folder, use open: it is faster than the Start menu or the address bar. Installed"
+     ' apps come first: open "Steam" opens the Steam app, not its website. A web search or a page opens directly too:'
+     ' open "https://www.youtube.com/results?search_query=lofi"; but when the app the request is about is open, use its'
+     " own search box.\n"
+     '- Settings pages open by address: open "ms-settings:storagesense" (storage, temporary files),'
+     ' "ms-settings:startupapps" (apps that start with the computer), "ms-settings:windowsupdate",'
+     ' "ms-settings:appsfeatures" (installed apps), "ms-settings:display", "ms-settings:bluetooth". ctrl+shift+esc'
+     " opens Task Manager.\n"
+     "- To speed up or tidy the computer: remove temporary files in Storage, turn off startup apps the user does not"
+     " need, check Windows Update, then say what you did. Never uninstall apps, delete the user's files, or change"
+     " security, network or system settings unless asked for exactly that.\n"
      "- Prefer keyboard shortcuts, with ctrl, never cmd: ctrl+l focuses a browser's address bar, ctrl+t opens a new tab,"
      " ctrl+w closes it, alt+tab switches windows, win+d shows the desktop, win opens Start (type a name, then press"
      " enter). Never press win+l: it locks the computer.\n"),
@@ -267,6 +286,11 @@ def build_context(
             "Mode: dry-run. Commands are recorded, not executed, so the screenshot keeps showing the "
             "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
             "continue with the next steps of the task, and write done \"summary\" once all steps are emitted."
+        )
+    if 1 < max_turns <= turn and not guide:
+        lines.append(
+            "This is your last turn. If the task is not finished, say in one short sentence what is done "
+            "and what is left."
         )
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

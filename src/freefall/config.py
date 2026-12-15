@@ -121,9 +121,10 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 30
+    max_seconds: float = 600.0
     max_tokens: int = 600
+    plan_effort: str = "medium"  # more reasoning on a request's first turn (Claude); "" = the model's default
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000

@@ -238,6 +238,11 @@ const MAX_TILT: f64 = 40.0;
 const PILL_GAP: f64 = 22.0;
 const FAST: f64 = 0.18;
 const SLOW: f64 = 0.40;
+/// A said bubble stays long enough to read: seconds per word, on top of its hold.
+const READ_PER_WORD: f64 = 0.3;
+/// Lines a bubble wraps to; an answer (said) gets more than a transcript.
+const SAY_LINES: usize = 6;
+const HEARD_LINES: usize = 4;
 /// Inside its 28-point box: the tip, the body's centre and radius, and where
 /// the two straight sides touch the circle.
 const TIP: P = P::new(3.0, 3.0);
@@ -383,7 +388,7 @@ impl Bubble {
         (0.022 * self.chars() as f64).min(0.9)
     }
     fn fade_start(&self) -> f64 {
-        self.start + self.typed() + self.hold + 0.04 * self.text.split_whitespace().count() as f64
+        self.start + self.typed() + self.hold + READ_PER_WORD * self.text.split_whitespace().count() as f64
     }
     /// Still typing on or fading out at `t`: frames need to come fast.
     pub fn moving(&self, t: f64) -> bool {
@@ -1013,7 +1018,8 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
     let mut bubble = None;
     if let Some(b) = &m.bubble {
         let opacity = b.opacity(t);
-        let lines = wrap(f, &b.text, Face::Bubble, k, (240.0 - 24.0) * k, 4);
+        let max_lines = if b.style == Style::Say { SAY_LINES } else { HEARD_LINES };
+        let lines = wrap(f, &b.text, Face::Bubble, k, (240.0 - 24.0) * k, max_lines);
         let line_h = f.line_height(Face::Bubble, k);
         let text_w = lines.iter().map(|l| f.measure(l, Face::Bubble, k)).fold(0.0, f64::max);
         let caret = if b.style == Style::Transcript { 2.5 * k } else { 0.0 };
@@ -1646,7 +1652,7 @@ mod tests {
         assert_eq!(b.visible(0.0), 0);
         assert_eq!(b.visible(0.022 * 5.0 + 0.001), 5);
         assert_eq!(b.visible(1.0), 24);
-        let fade = 24.0 * 0.022 + 3.0 + 0.04 * 4.0;
+        let fade = 24.0 * 0.022 + 3.0 + 0.3 * 4.0;
         assert_eq!(b.opacity(fade - 0.01), 1.0);
         assert!(b.opacity(fade + 0.2) < 0.6);
         assert!(!b.expired(fade + 0.39) && b.expired(fade + 0.41));
@@ -1855,9 +1861,17 @@ mod tests {
         let l = layout(&m, &mut Boxes, SCREEN);
         let b = l.bubble.as_ref().unwrap();
         assert!(!b.tail_left && b.body.right() < l.center.x);
-        // Four lines at most.
+        // An answer wraps to six lines at most, what was heard to four.
         let long = "word ".repeat(200);
         assert_eq!(wrap(&mut Boxes, &long, Face::Bubble, 1.0, 216.0, 4).len(), 4);
+        let mut m = Model::new(P::new(400.0, 400.0), 1.0, 0.0, EN_WORDS);
+        let lines = |m: &Model| layout(m, &mut Boxes, SCREEN).bubble.map(|b| b.lines.len());
+        m.say(&long, 0.0);
+        m.advance(P::new(400.0, 400.0), 2.0);
+        assert_eq!(lines(&m), Some(SAY_LINES));
+        m.heard(&long, 3.0);
+        m.advance(P::new(400.0, 400.0), 3.1);
+        assert_eq!(lines(&m), Some(HEARD_LINES));
     }
 
     #[test]

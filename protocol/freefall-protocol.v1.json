@@ -91,7 +91,7 @@
 
     "SessionCreate": {
       "x-events": ["session.create"], "x-direction": "client-to-brain", "x-swift": "SessionCreate",
-      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). Guide explains and points, never acts.",
+      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). Guide explains and points, never acts. conversation: an id the client keeps for a while (the Windows app: one per run) and sends with every session; the planner then sees the requests of earlier sessions with the same id and what came of them (the brain keeps the last few, in memory, for up to an hour). Without it a session remembers only its own requests.",
       "type": "object",
       "required": ["mode", "modes"],
       "additionalProperties": false,
@@ -105,7 +105,8 @@
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "conversation": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },

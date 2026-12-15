@@ -531,3 +531,36 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_a_run_that_ends_without_done_says_why(monkeypatch):
+    """A model error reaches the client as what failed, secrets scrubbed, not
+    as a bare "without verification"; a run out of turns says so."""
+    from freefall.providers.base import ProviderError
+
+    class Refused(FakeProvider):
+        async def stream(self, messages, **kw):
+            raise ProviderError("HTTP 401 from api.anthropic.com: invalid x-api-key sk-ant-api03-abcdefghijklmnop")
+            yield ""
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Refused())
+
+    async def run():
+        async with client() as (ws, _):
+            await send(ws, "input.text.append", text="test")
+            e = await until(ws, "error", code="error")
+            assert e["message"].startswith("Task failed: ProviderError: HTTP 401 from api.anthropic.com")
+            assert "sk-ant" not in e["message"]
+
+    asyncio.run(run())
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script="click 10 10\n"))
+
+    async def out_of_turns():
+        async with client() as (ws, s):
+            s.cfg.max_turns = 1
+            await send(ws, "input.text.append", text="test")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            e = await until(ws, "error", code="max_turns")
+            assert e["message"] == "Task used all its turns before it was done"
+
+    asyncio.run(out_of_turns())

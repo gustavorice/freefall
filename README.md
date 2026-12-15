@@ -75,6 +75,7 @@ flowchart LR
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
+- **Follow-ups and long tasks.** The brain keeps the last few requests of a conversation in memory (never on disk, forgotten after an hour idle), so "search for a game there" right after "open Steam" searches in the Steam app. Questions and advice ("recommend me a game") are answered, not typed into a search box. A long task ("speed up my computer") is planned as steps and gets up to 30 turns and 10 minutes (`max_turns`, `max_seconds`); its first turn reasons more on models that take an effort (`plan_effort`, Claude).
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
 - **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview).
@@ -336,7 +337,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google) | Newest frame, task, accessibility text | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Google) | Newest frame, task, accessibility text, and what the last few requests of the conversation asked, did and said | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
 

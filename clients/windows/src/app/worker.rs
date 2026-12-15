@@ -123,10 +123,13 @@ pub fn run<T: Transport>(mut p: Parts<T>, rx: Receiver<Cmd>) {
     let mut finished = HashSet::new();
     // Whether the user was told that Show only mode only previews.
     let mut told_preview = false;
+    // One conversation for the app's run: each request's session names it,
+    // so the brain shows the planner what the requests before it did.
+    let conversation = freefall_client_core::session::new_conversation();
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Ask(ask) => {
-                if run_task(&mut p, &mut finished, &mut told_preview, ask, &rx) {
+                if run_task(&mut p, &mut finished, &mut told_preview, &conversation, ask, &rx) {
                     break;
                 }
             }
@@ -153,13 +156,14 @@ fn run_task<T: Transport>(
     p: &mut Parts<T>,
     finished: &mut HashSet<String>,
     told_preview: &mut bool,
+    conversation: &str,
     ask: Ask,
     rx: &Receiver<Cmd>,
 ) -> bool {
     let t = p.text;
     let spoken = matches!(ask.input, Input::Voice(_));
     let preview = ask.settings.effective_mode() == Mode::DryRun;
-    let mut c = match open(p, &ask) {
+    let mut c = match open(p, &ask, conversation) {
         Ok(c) => c,
         Err(why) => {
             // What came in while it started belongs to this request; drop it
@@ -297,7 +301,7 @@ fn run_task<T: Transport>(
 
 /// The brain, the backends, the scope, the session: everything up to the
 /// request being sent.
-fn open<T: Transport>(p: &mut Parts<T>, ask: &Ask) -> Result<Client<T>, String> {
+fn open<T: Transport>(p: &mut Parts<T>, ask: &Ask, conversation: &str) -> Result<Client<T>, String> {
     let t = p.text;
     let s = &ask.settings;
     if s.vendor().endpoint && s.endpoint.trim().is_empty() {
@@ -335,6 +339,7 @@ fn open<T: Transport>(p: &mut Parts<T>, ask: &Ask) -> Result<Client<T>, String> 
     cfg.scope = scope;
     cfg.drive_consent = mode == Mode::Drive && s.drive_allowed;
     cfg.confirm = ConfirmPolicy::Ask;
+    cfg.conversation = Some(conversation.to_string());
     let transport = (p.connect)(&url).map_err(|e| fill(t.brain_unreachable, &[&e]))?;
     let mut c = Client::new(cfg, transport, backends);
     if let Some(fly) = p.fly.clone() {
@@ -490,6 +495,8 @@ mod tests {
         let (mut b, create) = rig.session();
         assert_eq!((create["mode"].clone(), create["client"].clone()), (json!("dry-run"), json!(CLIENT_NAME)));
         assert!(CLIENT_NAME.starts_with("freefall-windows/"), "the brain would plan for a Mac: {CLIENT_NAME}");
+        let conversation = create["conversation"].as_str().unwrap_or_default().to_string();
+        assert_eq!(conversation.len(), 32, "{create}");
         assert_eq!(b.expect("input.text.append")["text"], json!("open the menu"));
         // An old task in the list, then ours.
         b.say("task.updated", json!({"task_id": 7, "state": "done", "title": "earlier"}));
@@ -513,9 +520,11 @@ mod tests {
         assert!(seen.contains(&Ev::Said("Abri o menu.".into())));
         assert_eq!(seen.last(), Some(&Ev::Finished(Outcome::Done)));
 
-        // The next request opens a new session; task 8 is not taken for it.
+        // The next request opens a new session in the same conversation, so
+        // the brain shows it what this one did; task 8 is not taken for it.
         rig.ask("again", Mode::DryRun, false);
-        let (mut b, _) = rig.session();
+        let (mut b, again) = rig.session();
+        assert_eq!(again["conversation"], json!(conversation));
         b.expect("input.text.append");
         b.say("task.updated", json!({"task_id": 8, "state": "done", "title": "open the menu"}));
         b.say("error", json!({"code": "dry_run_only", "message": "scripted"}));

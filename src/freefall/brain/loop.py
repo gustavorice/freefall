@@ -38,9 +38,14 @@ DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 @dataclass
 class BrainConfig:
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    # Room for a long task: a plan of several steps, each a few turns.
+    max_turns: int = 30
+    max_seconds: float = 600.0
     max_tokens: int = 600
+    # A request's first turn reads it and makes the plan: a provider that
+    # takes an effort (`takes_effort`) reasons more there. Later turns follow
+    # the plan at the provider's own, faster, default. None: always the default.
+    plan_effort: str | None = "medium"
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -164,6 +169,8 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._acted = False  # an acting line ran (not denied) at some point in this run
+        self.added_tasks: list[int] = []  # `task add` steps of this run, closed with the request
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -373,6 +380,8 @@ class Brain:
             t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
             self.print(f"  point -> {line}")
             await self._dispatch(sub, t, f)
+            if sub.verb in MUTATING and t.extra.get("verdict") != "deny":
+                self._acted = True
             last = self.timings[-1] if self.timings else None
             return last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
 
@@ -418,6 +427,7 @@ class Brain:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
+            self.added_tasks.append(t.id)
             self.feedback.append(f"task #{t.id} added ({t.status})")
         elif op == "activate":
             ok = self.tasks.activate(cmd.args["id"])
@@ -532,7 +542,7 @@ class Brain:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
-                    self._turn_mutated = True
+                    self._turn_mutated = self._acted = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
@@ -544,7 +554,10 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        more = {}
+        if turn == 1 and self.cfg.plan_effort and getattr(self.provider, "takes_effort", False):
+            more["effort"] = self.cfg.plan_effort
+        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens, **more)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -833,6 +846,11 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                if self.said and not self._acted:
+                    # An answer (or a question back): nothing on screen to
+                    # check it against, so no verifier sends it round again.
+                    result.status, result.summary = "done", summary
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:

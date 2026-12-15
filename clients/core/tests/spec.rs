@@ -78,6 +78,7 @@ fn client_payloads_fit_the_spec() {
         target_app: Some("FixtureApp".into()),
         capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
         drive_consent: None,
+        conversation: Some(freefall_client_core::session::new_conversation()),
     });
     keys_fit(&s, "FrameMeta", &FrameMeta { seq: 1, width: 2, height: 3, display: 1, scale: 1.0, changed_rect: Some(vec![]), region: Some([0.0; 4]), windows: Some(1) });
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
@@ -93,6 +94,12 @@ fn client_payloads_fit_the_spec() {
     keys_fit(&s, "AXResult", &AxResult { query_id: "q".into(), app: None, elements: els, frame: Some([10, 10]) });
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));
     let _ = CaptureScope::FullScreen { display: 1 };
+    // A conversation id is what the spec's pattern allows, and new each time.
+    let pattern = &s["$defs"]["SessionCreate"]["properties"]["conversation"]["pattern"];
+    assert_eq!(pattern, &json!("^[A-Za-z0-9_-]{8,64}$"));
+    let id = freefall_client_core::session::new_conversation();
+    assert!((8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{id}");
+    assert_ne!(id, freefall_client_core::session::new_conversation());
 }
 
 #[test]

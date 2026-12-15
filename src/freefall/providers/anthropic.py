@@ -12,6 +12,9 @@ API_VERSION = "2023-06-01"
 # reasoning counts toward max_tokens ahead of the visible reply: this much
 # more keeps the reply whole.
 THINKING_ROOM = 1536
+# At an effort above "low" (a request's first, planning turn) the reasoning
+# runs longer. max_tokens is a ceiling, not a charge.
+PLANNING_ROOM = 4096
 
 
 def _claude(model: str) -> tuple[str, int, int] | None:
@@ -37,7 +40,10 @@ def default_effort(model: str) -> str | None:
     return None
 
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+def build_payload(
+    model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int, effort: str | None = None
+) -> dict:
+    """`effort` replaces the default effort on the models that take one."""
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
     for m in messages:
@@ -52,12 +58,12 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
+    effort = (effort or default_effort(model)) if default_effort(model) else None
     if thinks_by_default(model):
-        max_tokens += THINKING_ROOM
+        max_tokens += THINKING_ROOM if effort in (None, "low") else PLANNING_ROOM
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
         payload["system"] = system
-    effort = default_effort(model)
     if effort:
         payload["output_config"] = {"effort": effort}
     return payload
@@ -66,6 +72,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
+    takes_effort = True  # stream(effort=...): the brain asks for more on a planning turn
 
     def __init__(self, model: str, api_key: str | None, base_url: str):
         self.model = model
@@ -81,12 +88,13 @@ class AnthropicProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        effort: str | None = None,
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens, effort)
         async for ev in sse_json(
             f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
         ):

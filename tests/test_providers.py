@@ -67,6 +67,18 @@ def test_anthropic_stream(mock, monkeypatch):
     assert body["output_config"] == {"effort": "low"} and body["max_tokens"] == 50 + 1536
 
 
+def test_anthropic_stream_takes_the_brains_effort(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"type": "message_stop"}]))
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert p.takes_effort
+
+    async def go():
+        return [c async for c in p.stream(MSGS, max_tokens=50, effort="medium")]
+
+    asyncio.run(go())
+    assert json.loads(seen[0].content)["output_config"] == {"effort": "medium"}
+
+
 def test_anthropic_effort_only_where_the_model_takes_it():
     from freefall.providers.anthropic import build_payload, default_effort, thinks_by_default
 
@@ -74,6 +86,12 @@ def test_anthropic_effort_only_where_the_model_takes_it():
     assert [default_effort(m) for m in ("claude-haiku-4-5", "claude-sonnet-4-5", "test-model", "claude-3-opus")] == [None] * 4
     assert thinks_by_default("claude-fable-5-2") and not thinks_by_default("claude-opus-4-8")
     body = build_payload("claude-haiku-4-5", MSGS, (), 600)
+    assert "output_config" not in body and body["max_tokens"] == 600
+    # A planning turn asks for more: on a model that takes it, with room to reason.
+    body = build_payload("claude-haiku-5-5", MSGS, (), 600, "medium")
+    assert body["output_config"] == {"effort": "medium"} and body["max_tokens"] == 600 + 4096
+    assert build_payload("claude-haiku-5-5", MSGS, (), 600, "low")["max_tokens"] == 600 + 1536
+    body = build_payload("claude-haiku-4-5", MSGS, (), 600, "medium")
     assert "output_config" not in body and body["max_tokens"] == 600
 
 

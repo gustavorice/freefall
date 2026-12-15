@@ -267,3 +267,62 @@ def test_missing_verifier_preserves_dry_run_and_explicit_opt_out():
         brain.decider = None
         result = asyncio.run(brain.run("check the label"))
         assert result.status == "done" and result.verified_p is None
+
+
+def test_an_answer_ends_without_a_verifier_and_a_silent_done_is_still_checked():
+    """Answering a question changes nothing on screen: a run that only said
+    something ends done, even live and with a verifier that sees no effect.
+    A done that neither acted nor said anything is still checked."""
+    no = FakeDecider({"risk": 0, "step_done": 0.0})
+    brain, provider, *_ = make(['say "Recomendo Hades II."\ndone "recomendei um jogo"\n'], decider=no, dry_run=False)
+    result = asyncio.run(brain.run("me recomenda um jogo"))
+    assert result.status == "done" and result.summary == "recomendei um jogo" and result.verified_p is None
+    assert len(provider.calls) == 1 and not any("step_done" in c["questions"] for c in no.calls)
+    # Acted, then said: the verifier decides as before.
+    brain, provider, *_ = make(['click 10 10\nsay "Feito."\ndone "clicked"\n', 'done "clicked"\n'], decider=no,
+                               dry_run=False, max_turns=2, app_response_timeout_s=0.01)
+    result = asyncio.run(brain.run("click it"))
+    assert result.status == "unverified" and len(provider.calls) == 2
+
+
+def test_the_steps_a_plan_adds_are_listed_and_counted_as_its_own():
+    brain, provider, *_ = make(['task add "limpar temporários"\ntask add "apps de inicialização"\n', 'done "ok"\n'])
+    asyncio.run(brain.run("otimiza meu computador"))
+    assert brain.added_tasks == [2, 3]
+    assert "#2 [queued] limpar temporários" in provider.calls[1]["messages"][1].content
+
+
+def test_the_first_turn_plans_with_more_effort_and_the_last_turn_says_what_is_left():
+    """A provider that takes an effort gets the planning effort on the first
+    turn only; one that does not is called as before. The last turn is told
+    to say what is left."""
+
+    class Effortful(FakeProvider):
+        takes_effort = True
+
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.efforts = []
+
+        def stream(self, messages, *, effort=None, **kw):
+            self.efforts.append(effort)
+            return super().stream(messages, **kw)
+
+    brain, _, *_ = make(["click 10 10\n"], max_turns=3)
+    brain.provider = provider = Effortful(script=["click 10 10\n"])
+    result = asyncio.run(brain.run("otimiza meu computador"))
+    assert result.status == "max_turns" and provider.efforts == ["medium", None, None]
+    contexts = [c["messages"][1].content for c in provider.calls]
+    assert ["This is your last turn" in c for c in contexts] == [False, False, True]
+    # Off, or a provider without the field: never passed.
+    brain, _, *_ = make(["click 10 10\n"], max_turns=2, plan_effort=None)
+    brain.provider = provider = Effortful(script=["click 10 10\n"])
+    asyncio.run(brain.run("x"))
+    assert provider.efforts == [None, None]
+    brain, plain, *_ = make(["click 10 10\n"], max_turns=1)
+    assert asyncio.run(brain.run("x")).status == "max_turns" and len(plain.calls) == 1
+    assert "last turn" not in plain.calls[0]["messages"][1].content  # one turn is no wrapping up
+
+
+def test_a_long_task_has_room_by_default():
+    assert (BrainConfig().max_turns, BrainConfig().max_seconds, BrainConfig().plan_effort) == (30, 600.0, "medium")

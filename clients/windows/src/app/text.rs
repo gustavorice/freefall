@@ -71,6 +71,14 @@ pub struct Text {
     /// After a task in Show only mode that would have acted.
     pub shown_only: &'static str,
     pub task_timeout: &'static str,
+    /// The brain's run used all its turns (`max_turns`).
+    pub out_of_steps: &'static str,
+    /// The model said done; the screen did not show it (`unverified`).
+    pub not_confirmed: &'static str,
+    /// The AI service refused the key (HTTP 401 or 403).
+    pub key_refused: &'static str,
+    /// The AI service is busy or out of quota (HTTP 429, overloaded).
+    pub ai_busy: &'static str,
     pub no_python: &'static str,
     pub install_failed: &'static str,
     pub brain_incomplete: &'static str,
@@ -154,6 +162,10 @@ pub const EN: Text = Text {
     demo_dry_run: "The Demo model only shows what it would do. Pick a real AI in Settings, or “Show only”.",
     shown_only: "That was only a preview. To let me do it: Mode > Drive, in the icon by the clock.",
     task_timeout: "The task ran out of time.",
+    out_of_steps: "I used all the steps I had.",
+    not_confirmed: "I could not see on the screen that it worked.",
+    key_refused: "The AI refused the key: check it in Settings.",
+    ai_busy: "The AI is busy or out of quota; try again in a moment.",
     no_python: "To install the brain I need Python 3.11 or newer (3.12 or 3.13 is best). Install it from python.org/downloads, then ask again.",
     install_failed: "Installing the brain failed: {}. Details in {}",
     brain_incomplete: "The brain is incomplete ({}). Delete the folder {} and ask again.",
@@ -242,6 +254,10 @@ pub const PT: Text = Text {
     demo_dry_run: "O modelo Demonstração só mostra o que faria. Escolha uma IA de verdade em Ajustes, ou “Só mostrar”.",
     shown_only: "Foi só uma prévia. Para eu fazer de verdade: Modo > Dirigir, no ícone perto do relógio.",
     task_timeout: "A tarefa passou do tempo limite.",
+    out_of_steps: "Usei todos os passos que tinha.",
+    not_confirmed: "Não vi na tela que deu certo.",
+    key_refused: "A IA recusou a chave: confira em Ajustes.",
+    ai_busy: "A IA está ocupada ou sem cota; tente de novo daqui a pouco.",
     no_python: "Para instalar o cérebro preciso do Python 3.11 ou mais novo (de preferência 3.12 ou 3.13). Instale em python.org/downloads e peça de novo.",
     install_failed: "A instalação do cérebro falhou: {}. Detalhes em {}",
     brain_incomplete: "O cérebro está incompleto ({}). Apague a pasta {} e peça de novo.",
@@ -297,6 +313,12 @@ impl Text {
         match code {
             "dry_run_only" => self.demo_dry_run.into(),
             "timeout" => self.task_timeout.into(),
+            "max_turns" => self.out_of_steps.into(),
+            "unverified" => self.not_confirmed.into(),
+            "error" if ["HTTP 401", "HTTP 403"].iter().any(|c| message.contains(c)) => self.key_refused.into(),
+            "error" if ["HTTP 429", "HTTP 529", "overloaded", "rate_limit"].iter().any(|c| message.contains(c)) => {
+                self.ai_busy.into()
+            }
             "bad_event" => self.busy.into(),
             "audio" => self.voice_failed.into(),
             "audio_empty" => self.not_heard.into(),
@@ -318,6 +340,12 @@ mod tests {
         assert_eq!(for_language(0x0816).drop.states[2], "Pensando"); // pt-PT
         assert_eq!(for_language(0x0409).hint, "Hold Ctrl+Space and speak");
         assert_eq!(PT.brain_error("timeout", "x"), PT.task_timeout);
+        assert_eq!(PT.brain_error("max_turns", "Task used all its turns before it was done"), PT.out_of_steps);
+        assert_eq!(PT.brain_error("unverified", "x"), PT.not_confirmed);
+        let refused = "Task failed: ProviderError: HTTP 401 from api.anthropic.com: invalid x-api-key";
+        assert_eq!(PT.brain_error("error", refused), PT.key_refused);
+        assert_eq!(PT.brain_error("error", "Task failed: ProviderError: Anthropic error: overloaded_error"), PT.ai_busy);
+        assert_eq!(PT.brain_error("error", "Task failed: ValueError: x"), "Task failed: ValueError: x");
         assert_eq!(PT.brain_error("audio", "Cannot transcribe or start task"), PT.voice_failed);
         assert_eq!(PT.brain_error("audio_empty", "Heard nothing"), PT.not_heard);
         assert_eq!(PT.brain_error("instant", "it did not run"), "it did not run");

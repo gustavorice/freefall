@@ -22,12 +22,13 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
+from ..redact import redact
 from ..types import Frame
+from . import memory
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
-GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 
 
 class NoModel:
@@ -52,7 +53,7 @@ def _point(value):
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, conversations=None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -96,7 +97,11 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
-        self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        # Earlier requests and what came of them (memory.py): this session's
+        # own, or the conversation session.create names, shared with the
+        # sessions before it.
+        self.conversations = conversations
+        self.history = memory.Conversation()
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -195,6 +200,12 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        conversation = data.get("conversation")
+        if conversation is not None:
+            if not (isinstance(conversation, str) and memory.ID.match(conversation)):
+                raise ValueError("invalid conversation")
+            if self.conversations is not None:
+                self.history = self.conversations.get(conversation)
         await self.emit(
             "session.created",
             session=self.id,
@@ -431,6 +442,7 @@ class Session:
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
+                plan_effort=cfg.plan_effort or None,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
@@ -441,10 +453,9 @@ class Session:
         )
         if self.state:
             b.hints.append("Client state (untrusted): " + json.dumps(self.state)[:1024])
-        if guide and self.guide_history:
-            b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
-                f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
-            ))
+        earlier = self.history.hint()
+        if earlier:
+            b.hints.append(earlier)
         return b
 
     def idle(self):
@@ -489,36 +500,62 @@ class Session:
             self.fresh_after = None
 
     async def plan(self, b, t):
+        ended = "failed"
         try:
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 result = await b.run(t.title)
-            if b.cfg.guide:
-                shown = "; ".join(b.confirmed)
-                self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
-                del self.guide_history[:-GUIDE_HISTORY]
+            ended = result.status + (f": {result.summary}" if result.summary else "")
             self.tasks.note(result.summary or result.status, t.id)
             if result.status != "done":
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                await self.emit("error", code=result.status, message=self.end_message(result))
         except TimeoutError:
             message = "Task exceeded its time limit"
+            ended = "out of time"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            ended = "stopped by the user"
+            raise
         except Exception:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
+        finally:
+            for step in getattr(b, "added_tasks", ()):  # the plan's steps end with the request
+                self.tasks.done(step)
+            self.remember(t.title, b, ended)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    END_MESSAGES = {
+        "max_turns": "Task used all its turns before it was done",
+        "timeout": "Task exceeded its time limit",
+        "stopped": "Task stopped",
+    }
+
+    def end_message(self, result):
+        """Why a run ended without done, for the client: a model error says
+        what failed (a refused key, a busy service), with secrets scrubbed."""
+        if result.status == "error" and result.error:
+            return "Task failed: " + redact(result.error)[:300]
+        return self.END_MESSAGES.get(result.status, "Task ended without verification")
+
+    # Lines that change nothing on screen: what was said is kept apart.
+    QUIET = ("say ", "note ", "task ", "done ", "wait ", "inspect ")
+
+    def remember(self, asked, b, ended):
+        """Keep what a request asked, did and said for the requests after it."""
+        try:
+            did = [c for c in b.confirmed if not c.startswith(self.QUIET)] if b is not None else []
+            self.history.add(asked, did, b.said if b is not None else (), ended)
+        except Exception:
+            pass  # a memory that failed is no reason for the request to fail
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
@@ -572,6 +609,9 @@ class Session:
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        b = None
+        ended = "failed"
+        planned = False  # the model took over: plan() remembers the request
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
@@ -589,6 +629,7 @@ class Session:
             if planner is not None:
                 # The model reads the task's notes: not the same name again.
                 self.tasks.note(self.OPEN_FALLBACK_NOTE[error.split(":")[0]].format(name=intent.text), t.id)
+                planned = True
                 await self.plan(planner, t)  # ends the task as a planned one does
                 return
             if failed or len(b.timings) < len(lines):
@@ -596,19 +637,30 @@ class Session:
                 why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
                     "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                ended = f"did not run: {why}"
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+            else:
+                ended = "done"
         except instant.InstantError as exc:
+            ended = f"did not run: {exc}"
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             await self.emit("error", code="instant", message=str(exc))
         except TimeoutError:
             message = "Task exceeded its time limit"
+            ended = "out of time"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            ended = "stopped by the user"
+            raise
         except Exception:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
+        finally:
+            if not planned:
+                self.remember(t.title, b, ended)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

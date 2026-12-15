@@ -34,6 +34,10 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    /// `conversation` in session.create: the same id in every session of a
+    /// run lets a request build on the ones before it (8 to 64 of A-Z a-z
+    /// 0-9 _ -). None: each session starts with nothing.
+    pub conversation: Option<String>,
 }
 
 impl ClientConfig {
@@ -44,8 +48,17 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            conversation: None,
         }
     }
+}
+
+/// A new conversation id: 32 hex digits from the OS's random seed.
+pub fn new_conversation() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let a = RandomState::new().hash_one(std::time::SystemTime::now());
+    let b = RandomState::new().hash_one(std::process::id());
+    format!("{a:016x}{b:016x}")
 }
 
 /// Told the screen point an action is about to land on, before it posts:
@@ -167,6 +180,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            conversation: self.cfg.conversation.clone(),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
