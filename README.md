@@ -288,7 +288,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS; Windows early, built from source | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -370,7 +370,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** The app is macOS 14 or later. Early clients for Windows 10 and 11 ([`clients/windows`](clients/README.md#windows-client)) and for Linux X11 sessions ([`clients/linux`](clients/README.md#linux-client)) run in a terminal next to the brain; you build them from source. They work in Dry-run and in Background mode, where they act in one app through accessibility. Wayland is not supported yet.
+**Windows or Linux?** The app is macOS 14 or later. On Windows 10 and 11 there is an early app, [`freefall-app.exe`](clients/README.md#the-app): the companion by your pointer, push to talk (hold Ctrl+Space) and an icon by the clock, with the brain packed inside (it needs Python 3.11 or later on the computer); you build it from source, and so far it has been tried under Wine only. The Linux client for X11 sessions ([`clients/linux`](clients/README.md#linux-client)) runs in a terminal next to the brain, in Dry-run and in Background mode, where it acts in one app through accessibility. Wayland is not supported yet.
 
 ## Roadmap
 

@@ -11,6 +11,13 @@ publish.workspace = true
 name = "freefall-windows"
 path = "src/main.rs"
 
+# The app people run: the Drop by the pointer, push to talk, no console, the
+# brain packed inside (build.rs).
+[[bin]]
+name = "freefall-app"
+path = "app/main.rs"
+test = false
+
 # The Win32 app the end-to-end test drives (tests/win_e2e.rs). Built only with
 # the feature, so release builds never contain it.
 [[bin]]
@@ -24,6 +31,11 @@ e2e-fixture = []
 
 [dependencies]
 freefall-client-core.workspace = true
+
+# The app's tests read the client's events as the brain would (already pinned
+# in the workspace for the core).
+[dev-dependencies]
+serde_json.workspace = true
 
 # Pinned exactly in the workspace Cargo.toml.
 [target.'cfg(windows)'.dependencies]

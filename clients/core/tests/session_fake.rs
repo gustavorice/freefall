@@ -299,3 +299,59 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn a_spoken_request_is_sent_as_audio_then_ended() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let pcm: Vec<i16> = (0..30_000).map(|i| (i % 200) as i16 - 100).collect();
+    c.send_audio(&pcm).unwrap();
+    let mut got = Vec::new();
+    loop {
+        match brain.0.recv(T).unwrap().expect("client sent nothing") {
+            Incoming::Binary(b) => {
+                let (kind, _, _, payload) = media::decode(&b).unwrap();
+                assert_eq!(kind, media::MediaKind::AudioIn);
+                got.extend(payload.chunks(2).map(|p| i16::from_le_bytes([p[0], p[1]])));
+            }
+            Incoming::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                assert_eq!((v["type"].clone(), v["data"].clone()), (json!("input.audio.end"), json!({})));
+                break;
+            }
+            Incoming::Closed => panic!("closed"),
+        }
+    }
+    assert_eq!(got, pcm, "every sample, in order, little endian");
+    assert!(c.send_audio(&vec![0; 24_000 * 121]).is_err(), "the brain keeps two minutes at most");
+}
+
+#[test]
+fn a_ui_hears_where_each_action_lands_before_it_posts() {
+    use std::sync::{Arc, Mutex};
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    c.set_before_act(Box::new(move |x, y| log.lock().unwrap().push((x, y))));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let meta = brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    let region: Vec<f64> = meta["region"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (w, h_px) = (meta["width"].as_f64().unwrap(), meta["height"].as_f64().unwrap());
+    let global = |px: f64, py: f64| (region[0] + (px + 0.5) * region[2] / w, region[1] + (py + 0.5) * region[3] / h_px);
+    let e = &table["elements"][0];
+    let (ex, ey) = (e["x"].as_i64().unwrap() + e["w"].as_i64().unwrap() / 2, e["y"].as_i64().unwrap() + e["h"].as_i64().unwrap() / 2);
+    let r = command(&mut brain, &mut c, json!([
+        {"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": 1}},
+        {"cmd_id": "c2", "line": "type \"x\"", "frame_seq": 1, "mode": "background"},
+        {"cmd_id": "c3", "line": "click 10 10", "frame_seq": 1, "mode": "background"},
+    ]));
+    assert!(r.iter().all(|x| x["ok"] == json!(true)), "{r:?}");
+    let got = seen.lock().unwrap().clone();
+    let want = [global(ex as f64, ey as f64), global(10.0, 10.0)];
+    assert_eq!(got.len(), 2, "{got:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-6, "{got:?} vs {want:?}");
+    }
+}

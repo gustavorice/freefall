@@ -9,7 +9,7 @@ make test-clients       # every Rust test, plus end-to-end runs against the real
 make test-windows       # Windows crate only
 make test-linux         # Linux crate only
 make build-clients      # release binaries
-make build-windows-exe  # freefall-windows.exe, cross-built on Linux or macOS
+make build-windows-exe  # freefall-app.exe and freefall-windows.exe, cross-built on Linux or macOS
 ```
 
 Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
@@ -27,12 +27,49 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 
 ## Windows client
 
-`freefall-windows.exe` runs on Windows 10 (1703 or later) and Windows 11,
-next to the brain. Build it on Windows with Rust
+Two programs for Windows 10 (1703 or later) and Windows 11: `freefall-app.exe`,
+the app people run, and `freefall-windows.exe`, a console program that runs
+one session from a terminal. Build both on Windows with Rust
 (`cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows`),
-or cross-build it on Linux or macOS with `make build-windows-exe` (needs
-`rustup target add x86_64-pc-windows-gnu` and mingw-w64). It is a console
-program; run it from a terminal:
+or cross-build them on Linux or macOS with `make build-windows-exe` (needs
+`rustup target add x86_64-pc-windows-gnu` and mingw-w64).
+
+### The app
+
+`freefall-app.exe` has no console and nothing to type in. An orange Drop
+sits by your pointer, and an icon by the clock holds the menu: the mode,
+Settings and Quit.
+
+- Hold Ctrl+Space anywhere and speak; let go to send. If another app holds
+  Ctrl+Space, the keys are Ctrl+Shift+Space, and the Drop says so at start.
+  Esc twice, or the Stop button under the Drop, stops at any time.
+- The Drop shows what it heard, what it says and its state (Listening,
+  Thinking, Working, Done). It flies to each point before it acts there; in
+  Show only it flies there instead of acting. Before a risky step (a send, a
+  delete, a purchase) it asks on a pill with Cancel and Now; the countdown
+  waits while the pointer is on it, and running out means no.
+- Modes: Show only (a dry run, the default), Background (acts inside the
+  app through UI Automation, without your pointer) and Drive (your real
+  pointer and keyboard, only once allowed in Settings; touching the mouse or
+  keyboard takes over).
+- The first start opens Settings: pick the AI and its model, and paste its
+  key. Keys go to the Windows Credential Manager, never to a file, and leave
+  it only for the brain process the app starts. Voice needs a speech-to-text
+  key: Gemini, Groq (both have free keys) or OpenAI. With one of those as
+  the AI, its key does both; with another, the Voice menu picks one.
+- The brain is packed inside the exe. On first use it is unpacked to
+  `%LOCALAPPDATA%\Freefall` and its packages are installed with the Python
+  on the computer (3.11 or newer, from python.org); that takes a few minutes
+  once. A Freefall checkout with a `.venv` above the exe's folder is used
+  instead (a developer's setup). Settings are in `%APPDATA%\Freefall\settings.txt`,
+  and a crash is written to `%LOCALAPPDATA%\Freefall\app.log`.
+- The Drop is left out of screen captures, its own and other apps', and
+  hides while the pointer is hidden (a video, a game, typing). Still for
+  30 seconds, it rests and is not drawn again until the pointer moves.
+
+### The console program
+
+`freefall-windows.exe` runs next to a brain you start yourself:
 
 ```
 REM Terminal 1, in the repository (Python 3.11 or later): the brain on
@@ -72,8 +109,8 @@ freefall-windows.exe --private notepad --mode background --text "..."
   keep typing in your own apps.
 - Esc twice stops the session (a low-level keyboard hook). If the hook
   stops, the session stops too.
-- Drive mode (your real pointer and keyboard) is not available on Windows
-  yet.
+- Drive mode (your real pointer and keyboard) is only in the app, which
+  asks for consent first; the console program refuses it.
 
 Limits today:
 
@@ -91,6 +128,13 @@ Limits today:
 - Return reaches only classic Win32 fields directly; in WPF, UWP and browser
   apps it needs a default button in the window.
 - The exe is not signed, so SmartScreen may warn the first time.
+- The app has run under Wine only: push to talk (with a recorded file in
+  place of the microphone), the Drop's states and flights, the icon's menu,
+  Settings and Esc twice. Wine shows neither the icon by the clock nor the
+  Drop's soft edges, and has no microphone here, so those wait for a real
+  Windows.
+- Ctrl+Space is also the autocomplete key in some editors and switches the
+  input method on some keyboards: while the app runs it is the app's.
 
 The end-to-end test opens Win32 fixture apps (`windows/fixture/main.rs`) on
 the desktop it runs on and presses Esc twice with SendInput, so run it where

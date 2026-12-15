@@ -267,7 +267,10 @@ class Session:
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if text.strip() and not self.guard_tripped():
+            if not text.strip():
+                # Say so, or a client that sent only audio waits in vain.
+                await self.emit("error", code="audio_empty", message="Heard nothing")
+            elif not self.guard_tripped():
                 await self.start(text)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches

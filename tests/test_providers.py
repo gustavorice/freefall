@@ -63,6 +63,29 @@ def test_anthropic_stream(mock, monkeypatch):
     assert body["system"] == "sys" and body["stream"] is True
     assert body["messages"][0]["content"][0]["type"] == "image"
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
+    # Claude 5 reasons by default: low effort, and room for it in max_tokens.
+    assert body["output_config"] == {"effort": "low"} and body["max_tokens"] == 50 + 1536
+
+
+def test_anthropic_effort_only_where_the_model_takes_it():
+    from freefall.providers.anthropic import build_payload, default_effort, thinks_by_default
+
+    assert [default_effort(m) for m in ("claude-sonnet-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-4-6")] == ["low"] * 4
+    assert [default_effort(m) for m in ("claude-haiku-4-5", "claude-sonnet-4-5", "test-model", "claude-3-opus")] == [None] * 4
+    assert thinks_by_default("claude-fable-5-2") and not thinks_by_default("claude-opus-4-8")
+    body = build_payload("claude-haiku-4-5", MSGS, (), 600)
+    assert "output_config" not in body and body["max_tokens"] == 600
+
+
+def test_anthropic_refusal_is_a_clear_error(mock, monkeypatch):
+    mock(lambda r: sse([
+        {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+        {"type": "message_delta", "delta": {"stop_reason": "refusal"}, "usage": {"output_tokens": 0}},
+        {"type": "message_stop"},
+    ]))
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    with pytest.raises(ProviderError, match="declined"):
+        collect(p)
 
 
 def test_gemini_stream(mock, monkeypatch):

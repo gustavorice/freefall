@@ -15,11 +15,16 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
-use crate::plan::{self, Mapping};
+use crate::plan::{self, Mapping, PlannedEvent};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+
+/// Audio the brain takes: 24 kHz PCM16, two minutes at most.
+pub const AUDIO_RATE: u32 = 24_000;
+const AUDIO_MAX_SAMPLES: usize = AUDIO_RATE as usize * 120;
+const AUDIO_CHUNK_SAMPLES: usize = AUDIO_RATE as usize / 2;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -42,6 +47,10 @@ impl ClientConfig {
         }
     }
 }
+
+/// Told the screen point an action is about to land on, before it posts:
+/// a UI flies its companion there and returns once it has landed.
+pub type BeforeAct = Box<dyn FnMut(f64, f64) + Send>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -71,6 +80,7 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    before_act: Option<BeforeAct>,
 }
 
 impl<T: Transport> Client<T> {
@@ -98,7 +108,22 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            before_act: None,
         }
+    }
+
+    /// Call `f` with where each pointer action or element action lands,
+    /// before it posts (dry runs included: they show where they would act).
+    pub fn set_before_act(&mut self, f: BeforeAct) {
+        self.before_act = Some(f);
+    }
+
+    fn about_to_act(&mut self, x: f64, y: f64) -> Result<(), String> {
+        let Some(f) = self.before_act.as_mut() else { return Ok(()) };
+        f(x, y);
+        // That took a moment: Esc twice or the user's hand may have come meanwhile.
+        self.poll_user_input()?;
+        self.check_not_stopped()
     }
 
     pub fn now(&self) -> f64 {
@@ -155,6 +180,20 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// A spoken request: PCM16 mono at 24 kHz (what the brain transcribes),
+    /// sent in half-second pieces, then `input.audio.end`, after which the
+    /// brain transcribes it and starts the task. At most two minutes.
+    pub fn send_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
+        if pcm.len() > AUDIO_MAX_SAMPLES {
+            return Err("the recording is longer than two minutes".into());
+        }
+        for chunk in pcm.chunks(AUDIO_CHUNK_SAMPLES) {
+            let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.t.send_binary(media::encode(MediaKind::AudioIn, self.now(), 0, &bytes))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -283,10 +322,14 @@ impl<T: Transport> Client<T> {
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        // The app is busy or gone: no elements this time, and the session goes on.
+                        Err(e) => {
+                            self.log.push(format!("no elements: {e}"));
+                            (Vec::new(), Some(m.frame))
+                        }
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {
@@ -330,6 +373,13 @@ impl<T: Transport> Client<T> {
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        let first = events.iter().find_map(|e| match e {
+            PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+            _ => None,
+        });
+        if let Some((x, y)) = first {
+            self.about_to_act(x, y)?;
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -372,6 +422,9 @@ impl<T: Transport> Client<T> {
         };
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
+        }
+        if let Ok((x, y)) = m.to_global(current.x + current.w / 2, current.y + current.h / 2) {
+            self.about_to_act(x, y)?;
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {

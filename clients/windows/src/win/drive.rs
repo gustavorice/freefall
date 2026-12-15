@@ -4,6 +4,7 @@
 //! user's own input, and the user's own input wins: the batch stops at the
 //! next event and whatever the agent holds is let go.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::lines::Button;
@@ -40,6 +41,17 @@ const MODIFIER_WAIT: Duration = Duration::from_millis(800);
 
 pub const INTERRUPTED: &str = "bad_command: interrupted by the user's input";
 
+/// The app's bar stays above every window and out of the agent's
+/// screenshots, so a click the agent aims at what it sees could land on it:
+/// the bar steps aside when the pointer is about to move onto it.
+static SHIELD: OnceLock<fn(i32, i32)> = OnceLock::new();
+
+/// `f` gets every point (physical pixels) drive mode moves the pointer to,
+/// before it moves there. Once per process.
+pub fn set_shield(f: fn(i32, i32)) {
+    let _ = SHIELD.set(f);
+}
+
 #[derive(Default)]
 pub struct Drive {
     /// Keys the agent holds down: name, virtual key, extended.
@@ -66,6 +78,11 @@ impl Drive {
         self.wait_for_user_modifiers()?;
         let seen = hooks::takeovers();
         for (e, records) in batch {
+            if let PlannedEvent::MouseMove { x, y } = e
+                && let Some(shield) = SHIELD.get()
+            {
+                shield(x.round() as i32, y.round() as i32);
+            }
             if let PlannedEvent::MouseMove { .. } = e
                 && !self.buttons.is_empty()
                 && let [Record::Mouse { dx, dy, .. }] = records.as_slice()

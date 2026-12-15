@@ -11,6 +11,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from ws_test_server import socket_dir, ws_connection
 
+from freefall.audio.stt import FakeSTT
 from freefall.config import Config
 from freefall.mcp import build
 from freefall.decide.fake import FakeDecider
@@ -101,6 +102,19 @@ def test_streaming_and_audio(monkeypatch):
             ready.set()
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_audio_with_no_words_says_so(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *_: FakeSTT(""))
+
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            await until(ws, "error", code="audio_empty")
+            assert s.job is None or s.job.done()
 
     asyncio.run(run())
 

@@ -4,10 +4,18 @@
 //! per-monitor DPI aware, so global points and pixels are the same.
 
 pub mod automation;
+pub mod cred;
 pub mod drive;
+pub mod glyphs;
 pub mod hooks;
+pub mod job;
+pub mod mic;
+pub mod overlay;
 pub mod proc;
 pub mod screen;
+pub mod settings_ui;
+pub mod tray;
+pub mod ui;
 
 use std::cell::RefCell;
 use std::rc::Rc;

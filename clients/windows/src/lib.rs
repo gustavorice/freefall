@@ -16,10 +16,15 @@
 //!   which the headless client does not have.
 //! - Esc twice: low-level keyboard and mouse hooks.
 //!
+//! The app people run (`freefall-app`) is [`app`] (its pure parts) and
+//! `win::ui` (its windows).
+//!
 //! Wherever it can, the code is pure and tested on any OS: [`target`] picks
 //! the app `--private NAME` means, [`uia`] maps elements and hit tests,
-//! [`keys`] maps keys for drive mode.
+//! [`keys`] maps keys for drive mode, [`app`] holds the Drop, the settings
+//! and the worker that runs sessions.
 
+pub mod app;
 pub mod keys;
 pub mod target;
 pub mod uia;

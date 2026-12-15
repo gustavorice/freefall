@@ -1,12 +1,40 @@
 """Anthropic Messages API (streaming SSE) over httpx."""
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+# Claude 5 models reason before they answer unless told otherwise, and that
+# reasoning counts toward max_tokens ahead of the visible reply: this much
+# more keeps the reply whole.
+THINKING_ROOM = 1536
+
+
+def _claude(model: str) -> tuple[str, int, int] | None:
+    m = re.fullmatch(r"claude-(haiku|sonnet|opus|fable|mythos)-(\d+)(?:-(\d+))?", model)
+    return (m.group(1), int(m.group(2)), int(m.group(3) or 0)) if m else None
+
+
+def thinks_by_default(model: str) -> bool:
+    c = _claude(model)
+    return c is not None and c[1] >= 5
+
+
+def default_effort(model: str) -> str | None:
+    """Lowest-latency effort for a control loop, on the models that take
+    `output_config.effort` (Claude 5, Opus 4.5 to 4.8, Sonnet 4.6): less
+    reasoning before each step. Earlier models reject the field."""
+    c = _claude(model)
+    if c is None:
+        return None
+    family, major, minor = c
+    if major >= 5 or (major == 4 and (family == "opus" and minor >= 5 or family == "sonnet" and minor >= 6)):
+        return "low"
+    return None
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -24,9 +52,14 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
+    if thinks_by_default(model):
+        max_tokens += THINKING_ROOM
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
         payload["system"] = system
+    effort = default_effort(model)
+    if effort:
+        payload["output_config"] = {"effort": effort}
     return payload
 
 
@@ -69,6 +102,8 @@ class AnthropicProvider:
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+                if ev.get("delta", {}).get("stop_reason") == "refusal":
+                    raise ProviderError("Claude declined this step (refusal); try rewording the task or another model")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":
