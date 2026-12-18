@@ -6,7 +6,7 @@
 # fixed with its checksum in Cargo.lock. Build with `--locked`.
 [workspace]
 resolver = "3"
-members = ["protocol", "core", "windows", "windows-app", "linux", "brain/pycompat", "brain/gate", "brain/lines"]
+members = ["protocol", "core", "app-core", "windows", "windows-app", "linux", "linux-app", "brain/pycompat", "brain/gate", "brain/lines"]
 
 [workspace.package]
 version = "0.3.0"
@@ -17,6 +17,8 @@ publish = false
 
 [workspace.dependencies]
 freefall-client-core = { path = "core" }
+freefall-app-core = { path = "app-core" }
+freefall-linux = { path = "linux" }
 freefall-protocol = { path = "protocol" }
 freefall-gate = { path = "brain/gate" }
 freefall-pycompat = { path = "brain/pycompat" }

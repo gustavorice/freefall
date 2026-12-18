@@ -987,6 +987,7 @@ fn open(t: &'static Text, pack: &'static [u8]) -> Result<(), String> {
         let _ = landed.recv_timeout(FLY_WAIT);
     });
     let parts = Parts {
+        client_name: crate::CLIENT_NAME,
         text: t,
         brain: Box::new(Launcher::new(
             t,
@@ -997,7 +998,7 @@ fn open(t: &'static Text, pack: &'static [u8]) -> Result<(), String> {
             |url| WsTransport::connect(url, Duration::from_millis(500)).is_ok(),
         )),
         connect: Box::new(|url: &str| WsTransport::connect(url, Duration::from_secs(5))),
-        backends: Box::new(super::real_backends),
+        backends: Box::new(|_, _| super::real_backends()),
         emit: Box::new(move |ev| {
             let _ = etx.send(ev);
             unsafe {

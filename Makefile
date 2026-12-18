@@ -86,7 +86,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients build-windows-exe check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients build-windows-exe check-linux e2e-linux appimage-linux appimage-linux-app
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -136,7 +136,7 @@ test-clients: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
 
 test-windows:
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows -p freefall-windows-app
+	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows -p freefall-windows-app -p freefall-app-core
 
 # The toolchain's own cargo and rustc, so a Homebrew Rust earlier on PATH is not used.
 check-windows:
@@ -145,13 +145,13 @@ check-windows:
 		--workspace --all-targets --target $(WINDOWS_TARGET)
 
 test-linux:
-	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
+	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux -p freefall-linux-app -p freefall-app-core
 
 check-linux:
 	$(RUSTUP) toolchain install $(RUST_TOOLCHAIN) --profile minimal --target $(LINUX_TARGET) --no-self-update
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(RUST_TOOLCHAIN))" CARGO_TARGET_DIR=clients/target/linux-check \
 		"$$($(RUSTUP) which cargo --toolchain $(RUST_TOOLCHAIN))" check --locked --manifest-path $(CLIENTS) \
-		-p freefall-linux -p freefall-client-core --target $(LINUX_TARGET) --tests
+		-p freefall-linux -p freefall-linux-app -p freefall-app-core -p freefall-client-core --target $(LINUX_TARGET) --tests
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
@@ -160,6 +160,11 @@ e2e-linux: venv
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
+
+# Linux x86_64 only: builds .scratch/appimage/Freefall-App-x86_64.AppImage, the
+# Linux app (clients/linux-app) with the brain inside. Never publishes.
+appimage-linux-app:
+	clients/linux-app/packaging/build-appimage.sh
 
 test-macos:
 	app/scripts/test.sh

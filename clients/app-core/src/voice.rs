@@ -1,4 +1,4 @@
-//! Push to talk, the parts that are not Windows: the format the brain
+//! Push to talk, the parts that are not the OS's: the format the brain
 //! takes, how loud a block is, and whether a recording is worth sending.
 
 /// 24 kHz mono PCM16, what the brain transcribes.

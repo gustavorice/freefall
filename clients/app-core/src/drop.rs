@@ -6,7 +6,7 @@
 //! same shape, colours, sizes and timings.
 //!
 //! Nothing here touches the OS, so it builds and tests anywhere. Positions
-//! are screen pixels, `k` is pixels per point (DPI / 96 on Windows), times
+//! are screen pixels, `k` is pixels per point (DPI / 96), times
 //! are seconds. Each frame the window calls [`Model::advance`] with the
 //! pointer, [`layout`] to place the parts, and [`paint`] to draw them into a
 //! premultiplied BGRA image for a layered window. Text comes from the
@@ -481,6 +481,49 @@ impl Confirm {
     }
 }
 
+/// A menu beside the Drop, on the pills' glass: the Linux app opens one
+/// with a right click on it (Windows has the icon by the clock instead).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuItem {
+    pub text: String,
+    /// False: grey, a hint, it takes no click.
+    pub enabled: bool,
+    /// A tick before it: the choice in use.
+    pub checked: bool,
+    /// A thin line above it, between groups.
+    pub line_above: bool,
+}
+
+impl MenuItem {
+    pub fn new(text: impl Into<String>) -> MenuItem {
+        MenuItem {
+            text: text.into(),
+            enabled: true,
+            checked: false,
+            line_above: false,
+        }
+    }
+    pub fn hint(text: impl Into<String>) -> MenuItem {
+        MenuItem {
+            enabled: false,
+            ..MenuItem::new(text)
+        }
+    }
+    pub fn checked(mut self, on: bool) -> MenuItem {
+        self.checked = on;
+        self
+    }
+    pub fn line_above(mut self) -> MenuItem {
+        self.line_above = true;
+        self
+    }
+}
+
 /// What the model tells the window, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
@@ -497,11 +540,13 @@ pub struct Model {
     pub pose: Pose,
     pub bubble: Option<Bubble>,
     pub confirm: Option<Confirm>,
+    /// Open while the user picks from it; the window closes it.
+    pub menu: Option<Menu>,
     /// The microphone's level, smoothed, 0 to 1.
     pub mic: f64,
     /// Pixels per point where the Drop is.
     pub k: f64,
-    /// Windows' animations are off: no flights, breathing or shake.
+    /// The system's animations are off: no flights, breathing or shake.
     pub reduce_motion: bool,
     pub words: Words,
     prev_state: State,
@@ -562,6 +607,7 @@ impl Model {
             },
             bubble: None,
             confirm: None,
+            menu: None,
             mic: 0.0,
             k,
             reduce_motion: false,
@@ -978,6 +1024,8 @@ pub enum Button {
     Stop,
     Cancel,
     Now,
+    /// The menu's item at this index.
+    Item(usize),
 }
 
 struct PillBox {
@@ -1000,6 +1048,16 @@ struct ConfirmBox {
     now: Rect,
 }
 
+struct MenuBox {
+    rect: Rect,
+    /// Each item's row, the same order as the menu's items.
+    rows: Vec<Rect>,
+}
+
+/// A menu row's height and the menu's padding above and below its rows.
+const MENU_ROW: f64 = 30.0;
+const MENU_PAD: f64 = 6.0;
+
 struct BubbleBox {
     /// The body; the tail sticks out of it toward the Drop.
     body: Rect,
@@ -1021,11 +1079,16 @@ pub struct Layout {
     pill: Option<PillBox>,
     confirm: Option<ConfirmBox>,
     bubble: Option<BubbleBox>,
+    menu: Option<MenuBox>,
 }
 
 impl Layout {
     pub fn button_at(&self, q: P) -> Option<Button> {
         self.buttons.iter().find(|(_, r)| r.contains(q)).map(|(b, _)| *b)
+    }
+    /// The menu, if one is open.
+    pub fn menu(&self) -> Option<Rect> {
+        self.menu.as_ref().map(|m| m.rect)
     }
     /// The pill or the confirmation, if one shows.
     pub fn panel(&self) -> Option<Rect> {
@@ -1068,7 +1131,11 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
     let pill_center = P::new(center.x, center.y + (PILL_GAP + 15.0) * k);
     let mut pill = None;
     let mut confirm = None;
-    if let Some(c) = &m.confirm {
+    // An open menu is all there is beside the Drop: the confirmation, the
+    // pill and the bubble would show through its glass and take clicks
+    // under it. They come back when it closes.
+    let menu_open = m.menu.is_some();
+    if let Some(c) = m.confirm.as_ref().filter(|_| !menu_open) {
         let secs = c.remaining(t).ceil() as u32;
         let summary = ellipsize(f, &c.summary, Face::Label, k, 260.0 * k);
         let in_text = fill_seconds(m.words.in_s, secs);
@@ -1123,7 +1190,7 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
             cancel,
             now,
         });
-    } else if m.state != State::Idle && !m.label.is_empty() {
+    } else if !menu_open && m.state != State::Idle && !m.label.is_empty() {
         let text = ellipsize(f, &m.label, Face::Label, k, 280.0 * k);
         let stoppable = !matches!(m.state, State::Done | State::Error);
         let end = if stoppable { 7.0 + 18.0 + 4.0 } else { 12.0 };
@@ -1143,7 +1210,7 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
         pill = Some(PillBox { rect, text, stop });
     }
     let mut bubble = None;
-    if let Some(b) = &m.bubble {
+    if let Some(b) = m.bubble.as_ref().filter(|_| !menu_open) {
         let opacity = b.opacity(t);
         let max_lines = if b.style == Style::Say { SAY_LINES } else { HEARD_LINES };
         let lines = wrap(f, &b.text, Face::Bubble, k, (240.0 - 24.0) * k, max_lines);
@@ -1172,6 +1239,45 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
             opacity,
         });
     }
+    let mut menu = None;
+    if let Some(mm) = &m.menu {
+        // A tick's room on the left, the longest item, a margin on the right.
+        let text_w = mm
+            .items
+            .iter()
+            .map(|i| f.measure(&i.text, Face::Label, k))
+            .fold(0.0, f64::max)
+            .min(360.0 * k);
+        let w = (12.0 + 18.0 + 16.0) * k + text_w;
+        let h = (2.0 * MENU_PAD + MENU_ROW * mm.items.len() as f64) * k;
+        // Beside the Drop on the side with room (its corner is usually at
+        // the bottom right), level with it, inside the screen.
+        let x = if center.x - (24.0 * k + w) >= screen.x + 4.0 * k {
+            center.x - 24.0 * k - w
+        } else {
+            center.x + 24.0 * k
+        };
+        let x = x.min(screen.right() - w - 4.0 * k).max(screen.x + 4.0 * k);
+        let y = (center.y - h + 16.0 * k)
+            .min(screen.bottom() - h - 4.0 * k)
+            .max(screen.y + 4.0 * k);
+        let rect = Rect { x, y, w, h };
+        let rows: Vec<Rect> = (0..mm.items.len())
+            .map(|i| Rect {
+                x: x + 4.0 * k,
+                y: y + (MENU_PAD + MENU_ROW * i as f64) * k,
+                w: w - 8.0 * k,
+                h: MENU_ROW * k,
+            })
+            .collect();
+        for (i, (item, row)) in mm.items.iter().zip(&rows).enumerate() {
+            if item.enabled {
+                buttons.push((Button::Item(i), *row));
+            }
+        }
+        bounds = bounds.union(rect.outset(24.0 * k));
+        menu = Some(MenuBox { rect, rows });
+    }
     let bounds = Rect {
         x: bounds.x.floor(),
         y: bounds.y.floor(),
@@ -1186,6 +1292,7 @@ pub fn layout(m: &Model, f: &mut dyn Fonts, screen: Rect) -> Layout {
         pill,
         confirm,
         bubble,
+        menu,
     }
 }
 
@@ -1741,6 +1848,51 @@ pub fn paint(m: &Model, l: &Layout, f: &mut dyn Fonts, hover: Option<Button>) ->
         }
         draw_text(&mut c, f, m.words.now, Face::Label, k, nr.x + 9.0 * k, cy, canopy);
     }
+
+    if let (Some(mm), Some(mb)) = (&m.menu, &l.menu) {
+        let r = mb.rect;
+        surface(&mut c, &|q| sd_round_rect(q, r, 10.0 * k), r, k, 1.0);
+        let grey = rgba(INK2, 1.0);
+        for (i, (item, row)) in mm.items.iter().zip(&mb.rows).enumerate() {
+            if hover == Some(Button::Item(i)) {
+                let hr = *row;
+                c.each(hr.outset(1.0), |q, out| {
+                    over(out, ink, 0.10 * cov(sd_round_rect(q, hr, 6.0 * k)))
+                });
+            }
+            if item.line_above && i > 0 {
+                let line = Rect {
+                    x: row.x + 8.0 * k,
+                    y: row.y - 0.25 * k,
+                    w: row.w - 16.0 * k,
+                    h: 0.5 * k,
+                };
+                c.each(line.outset(1.0), |q, out| {
+                    over(out, rgba(0xFFFFFF, 0.16), cov(sd_round_rect(q, line, 0.0)))
+                });
+            }
+            let cy = row.center().y;
+            if item.checked {
+                let o = P::new(row.x + 8.0 * k, cy - 6.0 * k);
+                let (a, b, cc) = (
+                    o + P::new(1.5, 6.5) * k,
+                    o + P::new(4.5, 9.5) * k,
+                    o + P::new(10.0, 3.0) * k,
+                );
+                c.each(Rect::around(o + P::new(6.0, 6.0) * k, 8.0 * k), |q, out| {
+                    over(
+                        out,
+                        canopy,
+                        cov(sd_segment(q, a, b).min(sd_segment(q, b, cc)) - 0.9 * k),
+                    )
+                });
+            }
+            let color = if item.enabled { ink } else { grey };
+            let x = row.x + (8.0 + 18.0) * k;
+            let text = ellipsize(f, &item.text, Face::Label, k, row.right() - 10.0 * k - x);
+            draw_text(&mut c, f, &text, Face::Label, k, x, cy, color);
+        }
+    }
     c
 }
 
@@ -2285,6 +2437,78 @@ mod tests {
         m.request_confirm("d", &"very long summary ".repeat(30), 10.0, 1.0);
         let l = layout(&m, &mut Boxes, SCREEN);
         assert!(l.confirm.as_ref().unwrap().summary.ends_with('…'));
+    }
+
+    #[test]
+    fn a_menu_opens_beside_the_drop_inside_the_screen_and_only_its_items_take_clicks() {
+        let mut m = Model::new(P::new(600.0, 300.0), 1.25, 0.0, EN_WORDS);
+        m.set_home(P::new(1860.0, 1020.0)); // the bottom-right corner
+        m.menu = Some(Menu {
+            items: vec![
+                MenuItem::hint("Hold Ctrl+Space and speak"),
+                MenuItem::new("Drive").checked(true).line_above(),
+                MenuItem::new("Show only"),
+                MenuItem::new("Quit").line_above(),
+            ],
+        });
+        m.advance(P::new(600.0, 300.0), 0.5);
+        let (l, c) = frame(&m);
+        let menu = l.menu().expect("a menu");
+        assert!(menu.right() <= l.center.x, "beside the Drop, on the side with room");
+        assert!(menu.x >= SCREEN.x && menu.bottom() <= SCREEN.bottom() && menu.y >= SCREEN.y);
+        // The hint takes no click; each other item does, in order.
+        let items: Vec<Button> = l.buttons.iter().map(|(b, _)| *b).collect();
+        assert_eq!(items, vec![Button::Item(1), Button::Item(2), Button::Item(3)]);
+        let rows: Vec<Rect> = l.buttons.iter().map(|(_, r)| *r).collect();
+        assert!(rows.windows(2).all(|w| w[0].bottom() <= w[1].y + 0.01));
+        assert_eq!(l.button_at(rows[1].center()), Some(Button::Item(2)));
+        // Drawn: the glass under the rows, and nothing past the menu's shadow.
+        let q = rows[0].center();
+        assert!(c.at(q.x as i32, q.y as i32)[3] > 0.8);
+        assert!(l.bounds.x <= menu.x && l.bounds.right() >= menu.right());
+        // Hovering an item lightens its row.
+        let plain = c.at(q.x as i32 + 30, q.y as i32);
+        let lit = paint(&m, &l, &mut Boxes, Some(Button::Item(1))).at(q.x as i32 + 30, q.y as i32);
+        assert!(lit[0] > plain[0], "{lit:?} {plain:?}");
+        // At the left edge it opens on the Drop's right.
+        let mut m = Model::new(P::new(30.0, 500.0), 1.0, 0.0, EN_WORDS);
+        m.menu = Some(Menu {
+            items: vec![MenuItem::new("Settings…")],
+        });
+        m.advance(P::new(30.0, 500.0), 0.1);
+        let l = layout(&m, &mut Boxes, SCREEN);
+        assert!(l.menu().unwrap().x >= l.center.x);
+    }
+
+    #[test]
+    fn an_open_menu_hides_the_bubble_the_pill_and_the_confirmation_until_it_closes() {
+        let mut m = Model::new(P::new(1860.0, 1020.0), 1.0, 0.0, EN_WORDS);
+        m.set_home(P::new(1860.0, 1020.0));
+        m.set_with(State::Thinking, "Thinking".into(), 0.0);
+        m.say_for("Hold Ctrl+Space and speak", 0.0, 9.0);
+        m.request_confirm("d", "Send the message", 10.0, 0.0);
+        m.advance(P::new(1860.0, 1020.0), 0.5);
+        let before = layout(&m, &mut Boxes, SCREEN);
+        assert!(before.bubble.is_some() && before.confirm.is_some());
+        m.menu = Some(Menu {
+            items: vec![MenuItem::new("Stop"), MenuItem::new("Quit").line_above()],
+        });
+        let open = layout(&m, &mut Boxes, SCREEN);
+        assert!(open.bubble.is_none() && open.confirm.is_none() && open.pill.is_none());
+        let kinds: Vec<Button> = open.buttons.iter().map(|(b, _)| *b).collect();
+        assert_eq!(
+            kinds,
+            vec![Button::Item(0), Button::Item(1)],
+            "only the menu takes clicks"
+        );
+        m.menu = None;
+        let closed = layout(&m, &mut Boxes, SCREEN);
+        assert!(
+            closed.bubble.is_some() && closed.confirm.is_some(),
+            "back once it closes"
+        );
+        m.answer_confirm(true, 0.6);
+        assert!(layout(&m, &mut Boxes, SCREEN).pill.is_some());
     }
 
     #[test]

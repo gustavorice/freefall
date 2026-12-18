@@ -1,8 +1,9 @@
 //! What the app remembers: the model, the voice, the mode, whether drive
-//! mode is allowed. `key=value` lines in
-//! `%APPDATA%\Freefall\settings.txt`. Keys are never stored here: they go to
-//! the Windows Credential Manager, and only to the brain process the app
-//! starts, as its environment.
+//! mode is allowed. `key=value` lines in `settings.txt`
+//! (`%APPDATA%\Freefall` on Windows, `~/.config/freefall` on Linux). Keys are
+//! never stored here: each app keeps them apart (the Windows Credential
+//! Manager; a file only the user can read on Linux), and gives them only to
+//! the brain process it starts, as its environment.
 
 use freefall_client_core::protocol::Mode;
 
@@ -214,7 +215,7 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = String::from("# Freefall for Windows. Keys are in the Windows Credential Manager, never here.\n");
+        let mut out = String::from("# Freefall. API keys are kept apart, never in this file.\n");
         let mut put = |k: &str, v: &str| out.push_str(&format!("{k}={}\n", clean(v)));
         put("vendor", &self.vendor);
         put("model", &self.model);
@@ -281,7 +282,7 @@ impl Settings {
 
     /// The environment of the brain the app starts: the vendor's key, the
     /// voice's key, and the endpoint of an OpenAI-compatible server. `key`
-    /// reads the Credential Manager.
+    /// reads the app's saved keys.
     pub fn brain_env(&self, key: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
         let v = self.vendor();
         let mut env: Vec<(String, String)> = Vec::new();

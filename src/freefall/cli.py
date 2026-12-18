@@ -1778,7 +1778,12 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
         origin = "bundled in Freefall.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
-    elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/freefall-linux").is_file():
+    elif (
+        p.name == "python"
+        and (p.parent / "AppRun").is_file()
+        # The Linux client's AppImage, or the Linux app's.
+        and any((p.parent / "usr/bin" / name).is_file() for name in ("freefall-linux", "freefall-linux-app"))
+    ):
         origin = "bundled in Freefall AppImage"
     else:
         origin = "not bundled"

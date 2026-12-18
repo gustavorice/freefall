@@ -18,7 +18,10 @@ clients/
   brain/gate/              Rust brain, phase 1: the safety gate's deny and key-combination rules
   brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
+  windows-app/             Rust: the Windows app (freefall-app.exe): the Drop, push to talk, no console
   linux/                   Rust: Linux backends and the freefall-linux binary
+  linux-app/               Rust: the Linux app (freefall-linux-app, one AppImage): the Drop, push to talk, no terminal
+  app-core/                Rust: what both apps share: the Drop, the session worker, starting the brain, settings, words
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned
 protocol/
@@ -40,6 +43,7 @@ The brain and the macOS client will later move to `brain/` and
 | Windows client | `make build-clients` | `make test-windows`; `make check-windows` type-checks the real backends from any OS |
 | Windows app (`freefall-app.exe`) | `make build-windows-exe` (from Linux or macOS, mingw-w64) | `make test-windows`; the app's end-to-end test runs on a Windows desktop or under Wine (`clients/README.md`) |
 | Linux client | `make build-clients`, `make appimage-linux` (Linux) | `make test-linux`, `make check-linux` (type-check for Linux from any OS), `make e2e-linux` (Linux: Xvfb, at-spi2-core, GTK) |
+| Linux app (`Freefall-App-x86_64.AppImage`) | `make appimage-linux-app` (Linux x86_64) | `make test-linux`, `make check-linux` |
 | All Rust clients | | `make test-clients` (adds end-to-end runs against the real brain with the fake model) |
 | Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
 | Everything | | `make test-all` |

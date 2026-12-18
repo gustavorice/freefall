@@ -1,0 +1,42 @@
+[package]
+name = "freefall-linux-app"
+description = "The Freefall app for Linux: the Drop companion, push to talk, Drive mode, open by name, Settings, no terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The app people run: the Drop in its corner, push to talk, no terminal. The
+# AppImage (packaging/) ships it with the brain and its own Python. Named
+# apart from the Windows app's `freefall-app`, so the two never share an
+# output file.
+[[bin]]
+name = "freefall-linux-app"
+path = "src/main.rs"
+test = false
+
+[features]
+# Wayland capture through PipeWire, as in the Linux client (the AppImage
+# turns it on; it needs libpipewire-0.3 and clang to build).
+pipewire = ["freefall-linux/pipewire"]
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-app-core.workspace = true
+# The Linux backends (X11 and Wayland capture, XTest, AT-SPI, the stop
+# monitor): the console client's own.
+freefall-linux.workspace = true
+
+# Every dependency is pinned exactly; Cargo.lock fixes the transitive ones.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Drop's window (an ARGB override-redirect window, its input region
+# through SHAPE), the talk keys and the monitors. Pure Rust, the version the
+# Linux client pins.
+x11rb = { version = "=0.13.2", default-features = false, features = ["randr", "shape"] }
+# The Drop's text in the desktop's own fonts (fontconfig names the files):
+# skrifa reads them (Google Fonts' maintained parser; without its std
+# feature, which adds a Zlib-licensed hasher, so libm does the math) and
+# ab_glyph_rasterizer fills the outlines. Pure Rust, no C library.
+skrifa = { version = "=0.50.0", default-features = false, features = ["libm"] }
+ab_glyph_rasterizer = "=0.1.10"

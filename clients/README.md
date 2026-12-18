@@ -1,18 +1,20 @@
 # Freefall clients for Windows and Linux
 
 Rust workspace: `core` (shared, OS-neutral), `windows` (the console client),
-`windows-app` (the Windows app), `linux`. The macOS client is the Swift
+`windows-app` (the Windows app), `linux` (the console client), `linux-app`
+(the Linux app), `app-core` (what the two apps share). The macOS client is the Swift
 package in `app/` (moving to `clients/macos/`). Layout, technology choice and
 first tasks: `MONOREPO.md`.
 
 ```
 make test-clients       # every Rust test, plus end-to-end runs against the real brain with the fake model
-make test-windows       # Windows crates only (the console client and the app)
+make test-windows       # Windows crates only (the console client, the app and what the apps share)
 make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
-make test-linux         # Linux crate only
+make test-linux         # Linux crates only (the console client, the app and what the apps share)
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
+make appimage-linux-app # Linux x86_64 only: the Linux app's AppImage, brain inside (never published)
 make build-clients      # release binaries
 make build-windows-exe  # freefall-app.exe (the app) and freefall-windows.exe (the console), cross-built
 ```
@@ -203,6 +205,90 @@ said on stderr. Sessions there need a brain outside Wine: start
 `scripts/fake_brain.py --provider fake:file` with `FREEFALL_FAKE_SCRIPT_FILE`,
 and pass its URL and that file as `FREEFALL_E2E_BRAIN` and
 `FREEFALL_E2E_SCRIPT`.
+
+## Linux app
+
+`freefall-linux-app` (the `linux-app` crate) is the app people run on
+Linux, the Windows app's twin: the same Drop, session worker, brain start,
+settings and words (the `app-core` crate, shared by both apps), on the
+Linux client's backends (X11 or the Wayland portals, XTest, AT-SPI, the
+Esc-twice monitor; see Linux client below). It ships as one file,
+`Freefall-App-x86_64.AppImage`, with the brain and its own Python inside:
+
+```
+make appimage-linux-app   # Linux x86_64: .scratch/appimage/Freefall-App-x86_64.AppImage (never published)
+chmod +x Freefall-App-x86_64.AppImage && ./Freefall-App-x86_64.AppImage
+```
+
+The build (`linux-app/packaging/build-appimage.sh`) is the Linux client's:
+the same pinned and checked downloads (CPython 3.12 from
+python-build-standalone, appimagetool, the type-2 runtime), the brain
+installed wheels only, build paths remapped and checked for. It needs
+libpipewire-0.3-dev and clang (`--no-pipewire` builds without Wayland
+capture). Opening the AppImage needs FUSE, as every AppImage does, and
+PipeWire's library on the computer (installed with every current desktop);
+without it a box says what to install.
+
+There is no terminal and nothing to type in. An orange Drop waits in the
+bottom-right corner of the main screen, above the panel. It does not follow
+your pointer: it leaves its corner only to fly where the AI acts, waits
+there between steps, and goes back when the request is over.
+
+- Hold Ctrl+Space anywhere and speak; let go to send. If another app holds
+  Ctrl+Space, the keys are Ctrl+Shift+Space, and the Drop says so at start.
+  Or click the Drop, speak, and click it again to send (Esc cancels). Esc
+  twice, or the Stop button under the Drop, stops at any time.
+- A right click on the Drop opens its menu, with the pointer or the arrow
+  keys and Enter: the mode (Drive, Background, Show only), Settings, Quit.
+- The Drop shows what it heard, what it says and its state, flies to each
+  point before it acts there, and asks on a pill with Cancel and Now before
+  a risky step, as on Windows. Drive mode asks once before it first moves
+  your pointer, in a box (zenity or kdialog; without either, on the
+  Settings page).
+- Settings is a page in your browser, served by the app on 127.0.0.1 at an
+  address only it knows: the AI, its model and key, the voice and its key,
+  Drive mode. The first start opens it. Keys go to `~/.config/freefall/keys`
+  (readable by you alone, 0600 in a 0700 folder) and leave it only for the
+  brain the app starts; with no key saved, one exported in the environment
+  (`GROQ_API_KEY`, ...) is used. Voice needs a speech-to-text key: Gemini,
+  Groq (both have free keys) or OpenAI. Settings are in
+  `~/.config/freefall/settings.txt`.
+- The microphone is the desktop's own recorder (`parecord`, `pw-record` or
+  `arecord`): no audio library is linked.
+- Open things by name, at once and with no AI call: apps by the names the
+  desktop lists (in your language or in English, or what they are: "Text
+  Editor", "Navegador web"), sites by name or address, folders every user
+  has (Downloads, Documentos, Área de Trabalho, ...) or by path, the
+  settings app, the file manager, the terminal and the browser. A name it
+  does not know goes to the AI, which finds another way. Apps start with
+  `gio launch` (else `gtk-launch`, else their entry's own command), the
+  rest with `xdg-open` or `gio open`. Nothing else opens: no files, no
+  programs by path, no other kinds of address.
+- The brain is the AppImage's own Python; a Freefall checkout with a
+  `.venv` above the program's folder is used instead (a developer's setup).
+  The app starts it hidden, with a fresh owner token (as on Windows) and
+  `serve --only-named-hosted`: the safety check and speech-to-text use a
+  hosted service only when it was named (the voice in Settings is), never
+  because a key is in the environment. It stops with the app. Its log is
+  `~/.local/share/freefall/brain.log`, and a crash is written to
+  `~/.local/share/freefall/app.log`.
+- Opening the same AppImage again only shows where the running one is;
+  opening a different one (a new version) closes the running one, as Quit
+  would, and starts in its place.
+- The Drop is hidden from the session's screenshots, never takes the AI's
+  clicks, stays above other windows, and hides while a full-screen window is
+  in front and no request runs.
+
+Limits today:
+
+- It has run on a virtual X display (Xvfb, no compositor), with stand-ins
+  for the recorder, the browser and the dialogs (the Settings page itself
+  ran in Chromium). A real desktop, a real microphone and Wayland have not
+  run yet.
+- On Wayland the Drop is an XWayland window, and XWayland sees no keys
+  pressed in Wayland apps: there you click the Drop to talk. The screen and
+  Drive mode go through the portals, which ask first (see Linux client).
+- Without a compositor the Drop is drawn without soft edges.
 
 ## Linux client
 

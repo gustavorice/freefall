@@ -1,0 +1,19 @@
+[package]
+name = "freefall-app-core"
+description = "What the Freefall apps for Windows and Linux share: the Drop, the session worker, starting the brain, the settings, the words"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Pure Rust and OS-neutral: it builds and tests on any OS. The windows, the
+# keys and the microphone are each app's own (clients/windows-app,
+# clients/linux-app).
+[dependencies]
+freefall-client-core.workspace = true
+
+# The worker's tests read the client's events as the brain would (already
+# pinned in the workspace for the core).
+[dev-dependencies]
+serde_json.workspace = true

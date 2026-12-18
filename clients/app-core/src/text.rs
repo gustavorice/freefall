@@ -1,4 +1,4 @@
-//! Everything the app says, in English and Portuguese: Windows' display
+//! Everything the app says, in English and Portuguese: the system's display
 //! language picks one. `{}` marks where a value goes ([`fill`]).
 
 use super::drop::Words;

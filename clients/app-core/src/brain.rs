@@ -4,10 +4,13 @@
 //!
 //! 1. the Freefall folder named in the settings, or a Freefall checkout
 //!    above the app's own folder, with its `.venv` (a developer's setup);
-//! 2. otherwise the brain packed inside the app at build time: its Python
-//!    source is unpacked to `%LOCALAPPDATA%\Freefall\brain\<version>`, and its
-//!    packages go to `%LOCALAPPDATA%\Freefall\venv`, installed once with the
-//!    Python found on this computer (3.11 or newer).
+//! 2. a Python shipped with the app with the brain already installed in it
+//!    ([`Launcher::bundled`]: the Linux AppImage's);
+//! 3. otherwise the brain packed inside the app at build time (the Windows
+//!    exe): its Python source is unpacked to
+//!    `%LOCALAPPDATA%\Freefall\brain\<version>`, and its packages go to
+//!    `%LOCALAPPDATA%\Freefall\venv`, installed once with the Python found on
+//!    this computer (3.11 or newer).
 //!
 //! The model's key reaches only that process, in its environment.
 
@@ -198,7 +201,10 @@ fn tail(path: &Path, max: u64) -> String {
 pub struct Run {
     pub python: PathBuf,
     pub cwd: PathBuf,
-    pub source: PathBuf,
+    /// None: the brain is installed in `python` itself, which then runs
+    /// isolated (`-I`: no PYTHON* variables, no user site, nothing from the
+    /// working folder).
+    pub source: Option<PathBuf>,
 }
 
 struct Running {
@@ -219,12 +225,12 @@ impl Running {
     }
 }
 
-/// Reads a key by its environment variable's name (the Credential Manager).
+/// Reads a key by its environment variable's name (the app's saved keys).
 pub type Keys = Box<dyn Fn(&str) -> Option<String> + Send>;
 
 pub struct Launcher {
     pub text: &'static Text,
-    /// The key saved for an environment variable name (Credential Manager).
+    /// The key saved for an environment variable name.
     pub key: Keys,
     /// The brain packed into the app; empty when there is none.
     pub pack: &'static [u8],
@@ -234,6 +240,9 @@ pub struct Launcher {
     pub data: PathBuf,
     /// Does a brain answer at this URL?
     pub probe: fn(&str) -> bool,
+    /// A Python shipped with the app, the brain and its packages installed
+    /// in it: used before the pack, with nothing to install.
+    pub bundled: Option<PathBuf>,
     running: Option<Running>,
     generation: u64,
 }
@@ -254,6 +263,7 @@ impl Launcher {
             exe_dir,
             data,
             probe,
+            bundled: None,
             running: None,
             generation: 0,
         }
@@ -286,7 +296,7 @@ impl Launcher {
             return Ok(Run {
                 python,
                 cwd: dir.clone(),
-                source: dir.join("src"),
+                source: Some(dir.join("src")),
             });
         }
         if let Some(dir) = self
@@ -297,7 +307,14 @@ impl Launcher {
             return Ok(Run {
                 python: venv_python(&dir.join(".venv")),
                 cwd: dir.into(),
-                source: dir.join("src"),
+                source: Some(dir.join("src")),
+            });
+        }
+        if let Some(python) = self.bundled.as_ref().filter(|p| p.is_file()) {
+            return Ok(Run {
+                python: python.clone(),
+                cwd: self.data.clone(),
+                source: None,
             });
         }
         if self.pack.is_empty() {
@@ -343,7 +360,7 @@ impl Launcher {
         let run = Run {
             python: python.clone(),
             cwd: self.data.clone(),
-            source: root.join("src"),
+            source: Some(root.join("src")),
         };
         if python.is_file() && fs::read_to_string(&marker).is_ok_and(|m| m == reqs) {
             return Ok(run);
@@ -415,6 +432,17 @@ impl Launcher {
         let log = File::create(self.log_path()).map_err(|e| fill(t.brain_stopped, &[&e.to_string()]))?;
         let err = log.try_clone().map_err(|e| fill(t.brain_stopped, &[&e.to_string()]))?;
         let mut cmd = Command::new(&run.python);
+        match &run.source {
+            Some(source) => {
+                cmd.env("PYTHONPATH", source)
+                    .env("PYTHONUNBUFFERED", "1")
+                    .env("PYTHONUTF8", "1");
+            }
+            // Installed in this Python: isolated, the same in flags.
+            None => {
+                cmd.args(["-I", "-u", "-X", "utf8"]);
+            }
+        }
         cmd.args(["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port"])
             .arg(port.to_string())
             .arg("--provider")
@@ -423,13 +451,15 @@ impl Launcher {
             .stdin(Stdio::piped())
             .stdout(log)
             .stderr(err)
-            .env("PYTHONPATH", &run.source)
-            .env("PYTHONUNBUFFERED", "1")
-            .env("PYTHONUTF8", "1")
             .env("FREEFALL_EXIT_WITH_APP", "1");
         if let Some(stt) = stt {
             cmd.arg("--stt").arg(stt);
         }
+        // It keeps this app's environment, so a key the user exported for
+        // something else must not send anything by itself (public #1250):
+        // the safety check and speech-to-text use a hosted service only when
+        // named, as the voice is above.
+        cmd.arg("--only-named-hosted");
         // The names (never the values) of the keys it got: the app started it.
         let mut names: Vec<&str> = env
             .iter()
@@ -584,7 +614,7 @@ impl Drop for Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::text::{EN, PT};
+    use crate::text::{EN, PT};
 
     fn pack(files: &[(&str, &str)]) -> Vec<u8> {
         let mut p = PACK_MAGIC.to_vec();
@@ -705,6 +735,73 @@ mod tests {
         };
         assert_eq!(l.ensure(&external, &mut |_| {}, &cancel), Ok(at));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_bundled_python_runs_the_brain_installed_in_it() {
+        let tmp = std::env::temp_dir().join(format!("freefall-brain-bundled-{}", std::process::id()));
+        let python = tmp.join("python/bin/python3");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, "").unwrap();
+        let mut l = launcher(tmp.join("app"), tmp.join("data"), b"");
+        let ollama = Settings {
+            vendor: "ollama".into(),
+            ..Settings::default()
+        };
+        let cancel = AtomicBool::new(false);
+        // Not shipped: nothing to run.
+        assert_eq!(l.locate(&ollama, &mut |_| {}, &cancel), Err(EN.no_brain.into()));
+        l.bundled = Some(tmp.join("python/bin/missing"));
+        assert_eq!(l.locate(&ollama, &mut |_| {}, &cancel), Err(EN.no_brain.into()));
+        // Shipped: used as is, isolated, nothing installed.
+        l.bundled = Some(python.clone());
+        assert_eq!(
+            l.locate(&ollama, &mut |_| {}, &cancel),
+            Ok(Run {
+                python,
+                cwd: tmp.join("data"),
+                source: None,
+            })
+        );
+        // A folder named in the settings still comes first.
+        let folder = Settings {
+            brain_folder: tmp.display().to_string(),
+            ..ollama
+        };
+        assert_eq!(
+            l.locate(&folder, &mut |_| {}, &cancel),
+            Err(fill(EN.folder_no_venv, &[&tmp.display().to_string()]))
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// The checkout's `.venv` Python as if it were shipped with the app: it
+    /// has the brain installed, so it runs isolated (`-I`), from no checkout.
+    #[test]
+    fn starts_a_bundled_brain_isolated() {
+        let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let python = venv_python(&root.join(".venv"));
+        if !python.is_file() {
+            eprintln!("no .venv in the checkout: skipped");
+            return;
+        }
+        let data = std::env::temp_dir().join(format!("freefall-brain-iso-{}", std::process::id()));
+        let mut l = launcher(data.join("app"), data.clone(), b"");
+        l.bundled = Some(python);
+        l.probe = |url| freefall_client_core::transport::WsTransport::connect(url, Duration::from_millis(300)).is_ok();
+        let demo = Settings {
+            vendor: "demo".into(),
+            ..Settings::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let at = l.ensure(&demo, &mut |_| {}, &cancel);
+        let log = fs::read_to_string(l.log_path()).unwrap_or_default();
+        let at = at.unwrap_or_else(|e| panic!("{e}\n{log}"));
+        assert!(at.url.starts_with("ws://127.0.0.1:"), "{}", at.url);
+        assert!(log.contains("brain listening on"), "{log}");
+        l.shutdown();
+        assert!(!(l.probe)(&at.url), "the brain outlived shutdown");
+        let _ = fs::remove_dir_all(&data);
     }
 
     /// The real brain from this checkout's `.venv`, when there is one: the

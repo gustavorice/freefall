@@ -201,7 +201,7 @@ impl Opener for FakeOpener {
         let (kind, target) = match name.trim().to_lowercase().as_str() {
             "notepad" => ("app", "notepad.exe"),
             "youtube" | "youtube.com" => ("site", "https://www.youtube.com/"),
-            "downloads" => ("folder", "C:\\Users\\me\\Downloads"),
+            "downloads" => ("folder", "D:\\Downloads"),
             _ => return Err("open_not_found".into()),
         };
         Ok(Opened {

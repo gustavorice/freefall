@@ -1,6 +1,7 @@
 //! Packs the brain's Python source into the Windows app (`freefall-app`), so
 //! one .exe is all a person downloads: the app unpacks it on first use
-//! (`src/app/brain.rs` reads this format). Other targets get an empty pack.
+//! (`freefall-app-core`'s `brain.rs` reads this format). Other targets get an
+//! empty pack.
 
 use std::fs;
 use std::path::{Path, PathBuf};

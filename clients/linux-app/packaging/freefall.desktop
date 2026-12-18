@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Freefall
+Comment=Hold Ctrl+Space and say what to do: an agent that uses your computer
+Comment[pt_BR]=Segure Ctrl+Espaço e diga o que fazer: um agente que usa o seu computador
+Exec=freefall
+Icon=freefall
+Terminal=false
+Categories=Utility;
+StartupNotify=false

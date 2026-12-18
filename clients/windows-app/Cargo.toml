@@ -35,6 +35,7 @@ e2e-fixture = []
 
 [dependencies]
 freefall-client-core.workspace = true
+freefall-app-core.workspace = true
 
 # The app's tests read the client's events as the brain would (already pinned
 # in the workspace for the core).

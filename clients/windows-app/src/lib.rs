@@ -22,10 +22,10 @@
 //! Wherever it can, the code is pure and tested on any OS: [`target`] picks
 //! the app `--private NAME` means, [`uia`] maps elements and hit tests,
 //! [`keys`] maps keys for drive mode, [`launch`] finds the app, website or
-//! folder `open "name"` means, [`app`] holds the Drop, the settings and the
-//! worker that runs sessions.
+//! folder `open "name"` means, [`app`] (the `freefall-app-core` crate,
+//! shared with the Linux app) holds the Drop, the settings and the worker
+//! that runs sessions.
 
-pub mod app;
 pub mod keys;
 pub mod launch;
 pub mod target;
@@ -33,36 +33,13 @@ pub mod uia;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::backend::{Backends, Opener};
-use freefall_client_core::session::{Client, ClientConfig, UserMonitor};
-use freefall_client_core::transport::Transport;
+/// The parts of the app that are not windows (the Drop, the worker, the
+/// brain's start, the settings, the words), shared with the Linux app.
+pub use freefall_app_core as app;
+pub use freefall_app_core::AppBackends;
 
 /// The brain picks its Windows prompt from the name before the "/".
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
-
-/// What the app runs a session with: the core's backends, and what the core
-/// takes through setters: the user's input (takeover, Esc twice) and the
-/// launcher behind `open "name"`.
-pub struct AppBackends {
-    pub core: Backends,
-    /// Without it nothing may act: the user could neither take over nor stop.
-    pub monitor: Option<UserMonitor>,
-    pub opener: Option<Box<dyn Opener>>,
-}
-
-impl AppBackends {
-    /// A session client on these backends, the monitor and the opener set.
-    pub fn client<T: Transport>(self, cfg: ClientConfig, t: T) -> Client<T> {
-        let mut c = Client::new(cfg, t, self.core);
-        if let Some(m) = self.monitor {
-            c.set_user_monitor(m);
-        }
-        if let Some(o) = self.opener {
-            c.set_opener(o);
-        }
-        c
-    }
-}
 
 /// The real Windows backends.
 #[cfg(windows)]

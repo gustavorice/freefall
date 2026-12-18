@@ -179,6 +179,8 @@ jobs:
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
+      - name: The Linux app's AppImage (built, never uploaded; shares the downloads and build folder)
+        run: clients/linux-app/packaging/build-appimage.sh
 
   swift:
     name: swift

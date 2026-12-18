@@ -22,9 +22,6 @@ use super::settings::Settings;
 use super::text::{Text, fill};
 use crate::AppBackends;
 
-/// The brain picks the Windows prompt from the name before the "/"
-/// (`platform_of`): the bar and the console runner share it.
-pub const CLIENT_NAME: &str = crate::CLIENT_NAME;
 /// A frame this often while a task runs, and one right after each batch.
 const FRAME_EVERY: Duration = Duration::from_millis(700);
 const PUMP: Duration = Duration::from_millis(50);
@@ -120,17 +117,26 @@ pub type Connect<T> = Box<dyn FnMut(&str) -> Result<T, String> + Send>;
 /// the user has seen it: the companion flies there first.
 pub type Fly = Arc<dyn Fn(f64, f64) + Send + Sync>;
 
+/// The backends for one request: its mode, and the process of the app that
+/// was in front when the user asked (Background mode binds that app).
+pub type MakeBackends = Box<dyn FnMut(Mode, Option<u32>) -> Result<AppBackends, String> + Send>;
+
 pub struct Parts<T> {
+    /// The client's name in session.create, `freefall-windows/0.1` or
+    /// `freefall-linux/0.3`: the brain picks its platform's prompt from the
+    /// part before the "/" (`platform_of`).
+    pub client_name: &'static str,
     pub text: &'static Text,
     pub brain: Box<dyn Brain + Send>,
     pub connect: Connect<T>,
-    pub backends: Box<dyn FnMut() -> Result<AppBackends, String> + Send>,
+    pub backends: MakeBackends,
     pub emit: Box<dyn Fn(Ev) + Send>,
     /// Set by the window on Stop or Quit, so a slow start gives up. The
     /// window clears it before it sends a request.
     pub cancel: Arc<AtomicBool>,
     /// Whether the input monitor stopped because the OS no longer showed the
     /// user's input to it (Windows: `hooks::lost`), rather than for Esc twice.
+    /// Linux never loses it: `|| false`.
     pub input_lost: fn() -> bool,
     pub fly: Option<Fly>,
 }
@@ -359,7 +365,7 @@ fn open<T: Transport>(p: &mut Parts<T>, ask: &Ask, conversation: &str) -> Result
     let emit = &p.emit;
     let brain = p.brain.ensure(s, &mut |m| emit(Ev::Status(m.to_string())), &p.cancel)?;
     (p.emit)(Ev::Status(t.connecting.into()));
-    let mut backends = (p.backends)()?;
+    let mut backends = (p.backends)(mode, ask.app.as_ref().map(|(pid, _)| *pid))?;
     if mode != Mode::DryRun && backends.monitor.is_none() {
         return Err(t.no_monitor.into());
     }
@@ -384,7 +390,7 @@ fn open<T: Transport>(p: &mut Parts<T>, ask: &Ask, conversation: &str) -> Result
         (Mode::Background, None) => return Err(t.need_app.into()),
         _ => CaptureScope::FullScreen { display },
     };
-    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    let mut cfg = ClientConfig::new(p.client_name);
     cfg.mode = mode;
     cfg.scope = scope;
     cfg.drive_consent = mode == Mode::Drive && s.drive_allowed;
@@ -419,9 +425,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::app::text::PT;
+    use crate::text::PT;
 
     const T: Duration = Duration::from_secs(3);
+    const CLIENT_NAME: &str = "freefall-windows/0.1";
     const APP: TargetBinding = TargetBinding {
         pid: 4242,
         start_time: 1,
@@ -468,6 +475,8 @@ mod tests {
         tx: Sender<Cmd>,
         events: Receiver<Ev>,
         peers: Receiver<MemTransport>,
+        /// What each request asked the backends for: its mode and app.
+        made: Receiver<(Mode, Option<u32>)>,
         thread: std::thread::JoinHandle<()>,
     }
 
@@ -489,7 +498,9 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (ev_tx, events) = mpsc::channel();
             let (peer_tx, peers) = mpsc::channel();
+            let (made, made_rx) = mpsc::channel();
             let parts = Parts {
+                client_name: CLIENT_NAME,
                 text: &PT,
                 brain: Box::new(FakeBrain(brain)),
                 connect: Box::new(move |_url: &str| {
@@ -497,7 +508,8 @@ mod tests {
                     peer_tx.send(brain).map_err(|e| e.to_string())?;
                     Ok(client)
                 }),
-                backends: Box::new(move || {
+                backends: Box::new(move |mode, pid| {
+                    let _ = made.send((mode, pid));
                     Ok(AppBackends {
                         core: fakes::backends(target).0,
                         monitor: Some(fakes::monitor().0),
@@ -516,6 +528,7 @@ mod tests {
                 tx,
                 events,
                 peers,
+                made: made_rx,
                 thread,
             }
         }
@@ -593,10 +606,12 @@ mod tests {
             (create["mode"].clone(), create["client"].clone()),
             (json!("dry-run"), json!(CLIENT_NAME))
         );
-        assert!(
-            CLIENT_NAME.starts_with("freefall-windows/"),
-            "the brain would plan for a Mac: {CLIENT_NAME}"
+        assert_eq!(
+            create["platform"],
+            json!("windows"),
+            "the brain plans for the client's OS"
         );
+        assert_eq!(rig.made.try_recv().ok(), Some((Mode::DryRun, None)));
         let conversation = create["conversation"].as_str().unwrap_or_default().to_string();
         assert_eq!(conversation.len(), 32, "{create}");
         assert_eq!(b.expect("input.text.append")["text"], json!("open the menu"));
@@ -825,6 +840,7 @@ mod tests {
         let rig = Rig::new(Ok(("ws://brain".into(), 1)), Some(APP));
         rig.ask("x", Mode::Background, true);
         let (mut b, create) = rig.session();
+        assert_eq!(rig.made.try_recv().ok(), Some((Mode::Background, Some(APP.pid))));
         assert_eq!(
             (create["mode"].clone(), create["target_app"].clone()),
             (json!("background"), json!("FixtureApp"))
