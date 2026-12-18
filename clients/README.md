@@ -70,9 +70,16 @@ waits there between steps, and goes back when the request is over.
   so, and the client refuses it however the keys come.
 - Drive mode types text by pasting it (Ctrl+V), so apps that correct as you
   type, like the Windows 11 Notepad, get the text whole instead of scrambled.
-  Your clipboard is put back right after, and kept out of clipboard history.
-  When files or a picture are on your clipboard, or a key is held, it types
-  key by key instead, slowly, so what you copied is never replaced.
+  Whatever you had copied (text, a picture, files, and the forms apps add,
+  like HTML or PNG) is saved first and put back right after, and the pasted
+  text is kept out of clipboard history. Only when another app holds the
+  clipboard, it holds more than 256 MB, or a key is held, the text goes key
+  by key: each character by its own key on your keyboard layout, and a
+  letter with no key of its own (an accent on a US layout) one at a time,
+  after the app has read the last one.
+- Long text (a letter, a story, notes) is written in parts of up to 1000
+  characters, one per step, each going on where the last one ended: a
+  model's reply has room for about 1500 characters.
 - One run of the app is one conversation: the brain keeps its last six
   requests in memory (what was asked, done and said; never on disk, and
   forgotten after an hour without requests). So "pesquisa um jogo na Steam"
@@ -102,6 +109,9 @@ waits there between steps, and goes back when the request is over.
   once. A Freefall checkout with a `.venv` above the exe's folder is used
   instead (a developer's setup). Settings are in `%APPDATA%\Freefall\settings.txt`,
   and a crash is written to `%LOCALAPPDATA%\Freefall\app.log`.
+- Opening a different `freefall-app.exe` (a new version) while one runs
+  closes the running one, as Quit in its menu would, and starts in its
+  place. Opening the same exe again only shows where the running one is.
 - The Drop is left out of screen captures, its own and other apps', and
   hides while the pointer is hidden (a video, a game, typing). Thirty
   seconds after a request it rests, and is not drawn again until the next

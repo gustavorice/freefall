@@ -12,8 +12,9 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::safety::EVENT_TAG;
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyExW, MapVirtualKeyW, SendInput, ToUnicodeEx,
+    VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN,
@@ -34,12 +35,18 @@ const AFTER_BUTTON: Duration = Duration::from_millis(30);
 const AFTER_KEY: Duration = Duration::from_millis(8);
 const AFTER_CHAR: Duration = Duration::from_millis(12);
 const AFTER_WORD: Duration = Duration::from_millis(45);
+/// A character with no key of its own goes as a Unicode packet, and the app
+/// in front reads it before the next one: its thread answers a message (at
+/// most this long when it is busy), then a moment more.
+const PACKET_ANSWER_MS: u32 = 250;
+const AFTER_PACKET: Duration = Duration::from_millis(40);
 /// After Ctrl+V the window in front reads the clipboard: its thread answers
 /// a message (at most this long when it is busy), then a moment more for
 /// apps that read a paste asynchronously, before the user's clipboard goes
 /// back.
 const PASTE_ANSWER_MS: u32 = 1000;
 const PASTE_SETTLE: Duration = Duration::from_millis(600);
+const VK_CAPITAL: i32 = 0x14;
 /// A drag glides in steps, so apps see it start and follow it.
 const DRAG_STEPS: i32 = 12;
 const DRAG_STEP: Duration = Duration::from_millis(12);
@@ -104,18 +111,8 @@ impl Drive {
                 self.glide(screen, *dx, *dy, seen)?;
             }
             if let PlannedEvent::Unicode { text } = e {
-                if keys::types_by_paste(text, !self.keys.is_empty()) && self.paste(text, seen)? {
-                    continue;
-                }
-                // Key by key: down and up of each UTF-16 unit go together.
-                for pair in records.chunks(2) {
-                    self.check(seen)?;
-                    send(pair)?;
-                    let unit = match pair.first() {
-                        Some(Record::Key { scan, .. }) => *scan,
-                        _ => 0,
-                    };
-                    std::thread::sleep(if keys::ends_a_word(unit) { AFTER_WORD } else { AFTER_CHAR });
+                if !(keys::types_by_paste(text, !self.keys.is_empty()) && self.paste(text, seen)?) {
+                    self.type_keys(text, layout, seen)?;
                 }
                 continue;
             }
@@ -136,18 +133,19 @@ impl Drive {
         Ok("sendinput")
     }
 
-    /// Type `text` with one paste (Ctrl+V), the user's clipboard put back
-    /// after ([`clip`]). Ok(false): the clipboard holds a picture or files,
-    /// or another app holds it: the caller types key by key.
+    /// Type `text` with one paste (Ctrl+V), whatever the user had on the
+    /// clipboard put back after ([`clip`]). Ok(false): the clipboard cannot
+    /// be saved (another app holds it, or it cannot be read whole): the
+    /// caller types key by key.
     fn paste(&mut self, text: &str, seen: u64) -> Result<bool, String> {
         self.check(seen)?;
-        let Ok(Some(before)) = clip::before() else {
+        let Ok(saved) = clip::save() else {
             return Ok(false);
         };
         let seq = match clip::set_text(&keys::clipboard_units(text)) {
             Ok(seq) => seq,
             Err(_) => {
-                let _ = clip::restore(&before, None);
+                let _ = clip::restore(saved, None);
                 return Ok(false);
             }
         };
@@ -175,10 +173,35 @@ impl Drive {
         }
         if pressed >= 2 {
             // V went down with Ctrl held: the app may be reading the clipboard.
-            wait_for_paste();
+            wait_for_window(PASTE_ANSWER_MS);
+            std::thread::sleep(PASTE_SETTLE);
         }
-        let _ = clip::restore(&before, Some(seq));
+        let _ = clip::restore(saved, Some(seq));
         sent.map(|()| true)
+    }
+
+    /// Type `text` key by key, each character as one SendInput call: by its
+    /// own key where the keyboard layout has one ([`typing_key`]), as an app
+    /// reads a person typing; else as a Unicode packet, which the app in
+    /// front reads before the next one (an app that lags, like the Windows
+    /// 11 Notepad behind its spellcheck, reads a queue of packets as one
+    /// character repeated). While the agent holds a key, all of it goes as
+    /// packets: a real key would make a shortcut with the held one.
+    fn type_keys(&mut self, text: &str, layout: HKL, seen: u64) -> Result<(), String> {
+        let caps = unsafe { GetKeyState(VK_CAPITAL) } & 1 != 0;
+        let holding = !self.keys.is_empty();
+        for c in text.replace("\r\n", "\n").chars() {
+            self.check(seen)?;
+            let key = if holding { None } else { typing_key(c, layout, caps) };
+            send(&if holding { keys::packet_records(c) } else { keys::char_records(c, key) })?;
+            if key.is_none() && !c.is_control() {
+                wait_for_window(PACKET_ANSWER_MS);
+                std::thread::sleep(AFTER_PACKET);
+            } else {
+                std::thread::sleep(if keys::ends_a_word(c) { AFTER_WORD } else { AFTER_CHAR });
+            }
+        }
+        Ok(())
     }
 
     /// Let go of every key and button the agent holds, last pressed first.
@@ -303,15 +326,66 @@ fn button_up(b: Button) -> u32 {
     }
 }
 
-/// Let the window in front read a paste: its thread answers a message, then
-/// a moment more.
-fn wait_for_paste() {
+/// Let the window in front catch up: its thread answers a message (at most
+/// `ms` when it is busy).
+fn wait_for_window(ms: u32) {
     let window = unsafe { GetForegroundWindow() };
     if !window.is_invalid() {
         let mut answer = 0usize;
-        unsafe { SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, PASTE_ANSWER_MS, Some(&mut answer)) };
+        unsafe { SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ms, Some(&mut answer)) };
     }
-    std::thread::sleep(PASTE_SETTLE);
+}
+
+/// [`typing_key`] on the keyboard layout of the window in front, with Caps
+/// Lock as it is.
+pub fn key_for(c: char) -> Option<(u16, bool)> {
+    typing_key(c, foreground_layout(), unsafe { GetKeyState(VK_CAPITAL) } & 1 != 0)
+}
+
+/// The key that types `c` on `layout`, and whether Shift goes with it; None
+/// when no key types it alone (it needs AltGr, or a dead key then a
+/// letter), so it goes as a Unicode packet. The key is checked to type
+/// exactly `c` with Caps Lock as it is, and not to be a dead key, which
+/// would change the next letter.
+fn typing_key(c: char, layout: HKL, caps: bool) -> Option<(u16, bool)> {
+    if c.is_control() {
+        return None;
+    }
+    let mut units = [0u16; 2];
+    let [unit] = c.encode_utf16(&mut units) else {
+        return None;
+    };
+    let r = unsafe { VkKeyScanExW(*unit, layout) };
+    if r == -1 {
+        return None;
+    }
+    let (vk, mods) = (r as u16 & 0xff, (r as u16) >> 8);
+    if mods & !1 != 0 {
+        return None; // Ctrl or Alt (AltGr): a shortcut in some apps
+    }
+    // Shift as the layout has it, or the other way round under Caps Lock.
+    [mods & 1 != 0, mods & 1 == 0]
+        .into_iter()
+        .find(|&shift| key_types(vk, shift, caps, layout) == Some(c))
+        .map(|shift| (vk, shift))
+}
+
+/// What pressing `vk` (with Shift, under Caps Lock) types on `layout`: one
+/// character, or None for a dead key or anything else.
+fn key_types(vk: u16, shift: bool, caps: bool, layout: HKL) -> Option<char> {
+    let mut state = [0u8; 256];
+    if shift {
+        state[0x10] = 0x80;
+        state[keys::VK_LSHIFT as usize] = 0x80;
+    }
+    if caps {
+        state[VK_CAPITAL as usize] = 0x01;
+    }
+    let scan = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) };
+    let mut out = [0u16; 4];
+    // Flag 4: leave the keyboard state as it is (no dead key left pending).
+    let n = unsafe { ToUnicodeEx(vk as u32, scan, &state, &mut out, 4, Some(layout)) };
+    if n == 1 { char::from_u32(out[0] as u32) } else { None }
 }
 
 /// The virtual desktop in physical pixels (the process is per-monitor DPI

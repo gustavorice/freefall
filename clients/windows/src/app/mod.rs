@@ -6,5 +6,6 @@ pub mod brain;
 pub mod drop;
 pub mod settings;
 pub mod text;
+pub mod update;
 pub mod voice;
 pub mod worker;

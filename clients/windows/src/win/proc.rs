@@ -1,11 +1,13 @@
 //! Process identity: a pid plus its creation time, so a reused pid never
 //! passes for the app the session is bound to.
 
+use std::path::PathBuf;
+
 use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::core::PWSTR;
 
@@ -53,14 +55,31 @@ pub fn binding(pid: u32) -> Option<TargetBinding> {
     start_time(pid).map(|start_time| TargetBinding { pid, start_time })
 }
 
-/// The executable's file name, e.g. `notepad.exe`.
-pub fn exe_name(pid: u32) -> Option<String> {
+/// The executable's full path.
+pub fn exe_path(pid: u32) -> Option<PathBuf> {
     let p = Process::open(pid)?;
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
-    let path = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
-    path.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).map(str::to_string)
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())])))
+}
+
+/// The executable's file name, e.g. `notepad.exe`.
+pub fn exe_name(pid: u32) -> Option<String> {
+    let path = exe_path(pid)?;
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty())
+}
+
+/// Wait up to `ms` for the process to end. True once it has.
+pub fn wait_for_exit(pid: u32, ms: u32) -> bool {
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return false;
+    };
+    let ended = unsafe { WaitForSingleObject(h, ms) } == WAIT_OBJECT_0;
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    ended
 }
 
 pub struct ProcProbe;

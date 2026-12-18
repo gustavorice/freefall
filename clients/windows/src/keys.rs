@@ -93,8 +93,10 @@ pub fn utf16_units(text: &str) -> Vec<u16> {
 /// Typing text: by paste (Ctrl+V) or key by key. Modern editors (the new
 /// Notepad's autocorrect and spellcheck, input methods, web apps) lose or
 /// repeat characters typed fast with SendInput, and a paste is one edit.
-/// One character goes by key, and so does text while the agent holds a key
-/// (`hold shift`), which would change Ctrl+V into another shortcut.
+/// Whatever the user had on the clipboard is saved first and put back
+/// after (`win::clip`). One character goes by key, and so does text while
+/// the agent holds a key (`hold shift`), which would change Ctrl+V into
+/// another shortcut.
 pub fn types_by_paste(text: &str, holding_keys: bool) -> bool {
     !holding_keys && text.chars().nth(1).is_some()
 }
@@ -107,11 +109,56 @@ pub fn clipboard_units(text: &str) -> Vec<u16> {
     out
 }
 
-/// Standard clipboard formats that hold more than text: a picture
-/// (CF_BITMAP, CF_METAFILEPICT, CF_DIB, CF_ENHMETAFILE, CF_DIBV5) or files
-/// (CF_HDROP). With one of them on the clipboard, typing by paste would lose
-/// what the user copied: the text goes key by key instead.
-pub const NOT_ONLY_TEXT: [u32; 6] = [2, 3, 8, 14, 15, 17];
+/// What saving the clipboard does with one of the formats it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Memory (an HGLOBAL): its bytes are copied, and put back as they were.
+    Bytes,
+    /// An enhanced metafile (a GDI handle): copied whole.
+    Metafile,
+    /// Left out: Windows makes it again from a kept format (the bitmap and
+    /// the old metafile of a picture, the ANSI forms of Unicode text), or it
+    /// is not memory (GDI objects, private handles, owner display).
+    Skip,
+}
+
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_OEMTEXT: u32 = 7;
+const CF_DIB: u32 = 8;
+const CF_PALETTE: u32 = 9;
+const CF_UNICODETEXT: u32 = 13;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_DIBV5: u32 = 17;
+
+/// How to save `format`, one of the formats `listed` on the clipboard
+/// (EnumClipboardFormats, synthesized ones included): every form of what
+/// the user copied is kept, text, pictures, files and the rich forms apps
+/// add (HTML, RTF, PNG, their own), each once.
+pub fn keep_format(format: u32, listed: &[u32]) -> Keep {
+    match format {
+        CF_BITMAP | CF_METAFILEPICT | CF_PALETTE => Keep::Skip,
+        CF_ENHMETAFILE => Keep::Metafile,
+        CF_DIB if listed.contains(&CF_DIBV5) => Keep::Skip,
+        CF_TEXT | CF_OEMTEXT if listed.contains(&CF_UNICODETEXT) => Keep::Skip,
+        // Owner display and display formats; private and GDI object ranges.
+        0x80..=0x8F | 0x200..=0x3FF => Keep::Skip,
+        _ => Keep::Bytes,
+    }
+}
+
+/// Formats a saved clipboard cannot do without: text, a picture, files. When
+/// one of them cannot be read the clipboard is left alone and the text goes
+/// key by key; another form that cannot be read (an app's own, rendered on
+/// demand) is only left out.
+pub fn must_keep(format: u32) -> bool {
+    matches!(format, CF_TEXT | CF_OEMTEXT | CF_DIB | CF_UNICODETEXT | CF_ENHMETAFILE | 15 | CF_DIBV5)
+}
+
+/// The most a saved clipboard may hold. Past it the clipboard is left
+/// alone and the text goes key by key.
+pub const MAX_SAVED_BYTES: usize = 256 << 20;
 
 /// The registered formats that keep clipboard content out of the clipboard
 /// history (Win+V) and the cloud clipboard, with their values (DWORDs).
@@ -123,8 +170,59 @@ pub const PRIVATE_CLIPBOARD: [(&str, u32); 3] = [
 
 /// Where key-by-key typing pauses longer: after a space, a line or
 /// punctuation, an editor's spellcheck and autocorrect run.
-pub fn ends_a_word(unit: u16) -> bool {
-    char::from_u32(unit as u32).is_some_and(|c| c.is_whitespace() || c.is_ascii_punctuation())
+pub fn ends_a_word(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_punctuation()
+}
+
+pub const VK_TAB: u16 = 0x09;
+pub const VK_RETURN: u16 = 0x0D;
+pub const VK_LSHIFT: u16 = 0xA0;
+
+/// The records that type `c` key by key, as one SendInput call. `key`: the
+/// key that types it on the keyboard layout in use, and whether Shift goes
+/// with it (the backend checks the key types exactly `c`, Caps Lock
+/// included, and is no dead key). A real key press is what apps expect: the
+/// Windows 11 Notepad, lagging behind its spellcheck, turns fast Unicode
+/// packets into runs of one character. A new line is Shift+Return, which
+/// starts a line in chat apps where Return alone sends the message; a tab
+/// is Tab; other control characters are not typed; anything without a key
+/// goes as Unicode packets.
+pub fn char_records(c: char, key: Option<(u16, bool)>) -> Vec<Record> {
+    let tap = |vk: u16, shift: bool| {
+        let mut out = Vec::with_capacity(4);
+        if shift {
+            out.push(Record::Key { vk: VK_LSHIFT, scan: 0, flags: 0 });
+        }
+        out.push(Record::Key { vk, scan: 0, flags: 0 });
+        out.push(Record::Key { vk, scan: 0, flags: KEYEVENTF_KEYUP });
+        if shift {
+            out.push(Record::Key { vk: VK_LSHIFT, scan: 0, flags: KEYEVENTF_KEYUP });
+        }
+        out
+    };
+    match (c, key) {
+        ('\n', _) => tap(VK_RETURN, true),
+        ('\t', _) => tap(VK_TAB, false),
+        (c, _) if c.is_control() => Vec::new(),
+        (_, Some((vk, shift))) => tap(vk, shift),
+        (c, None) => packet_records(c),
+    }
+}
+
+/// `c` as Unicode packets (VK_PACKET), down and up of each UTF-16 unit:
+/// characters, never keys, so a key the agent holds (`hold ctrl`, `hold
+/// win`) never turns them into a shortcut.
+pub fn packet_records(c: char) -> Vec<Record> {
+    let mut units = [0u16; 2];
+    c.encode_utf16(&mut units)
+        .iter()
+        .flat_map(|&unit| {
+            [
+                Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE },
+                Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP },
+            ]
+        })
+        .collect()
 }
 
 /// One SendInput INPUT record, before it becomes the Win32 struct.
@@ -250,8 +348,62 @@ mod tests {
         let units = clipboard_units("ação\nfim\r\n✓");
         assert_eq!(String::from_utf16(&units[..units.len() - 1]).unwrap(), "ação\r\nfim\r\n✓");
         assert_eq!(units.last(), Some(&0));
-        assert!(ends_a_word(' ' as u16) && ends_a_word('.' as u16) && ends_a_word('\n' as u16));
-        assert!(!ends_a_word('a' as u16) && !ends_a_word('ç' as u16));
+        assert!(ends_a_word(' ') && ends_a_word('.') && ends_a_word('\n'));
+        assert!(!ends_a_word('a') && !ends_a_word('ç'));
+    }
+
+    #[test]
+    fn every_form_of_a_copy_is_kept_once() {
+        let text = [13, 16, 1, 7, 0xC123];
+        assert_eq!(keep_format(13, &text), Keep::Bytes);
+        assert_eq!(keep_format(16, &text), Keep::Bytes, "the locale of the text");
+        assert_eq!(keep_format(1, &text), Keep::Skip, "ANSI text comes back from the Unicode text");
+        assert_eq!(keep_format(7, &text), Keep::Skip);
+        assert_eq!(keep_format(0xC123, &text), Keep::Bytes, "an app's own format (HTML, RTF, PNG)");
+        assert_eq!(keep_format(1, &[1, 7]), Keep::Bytes, "ANSI text alone is kept");
+        let picture = [8, 2, 17, 9, 0xC0FF];
+        assert_eq!(keep_format(17, &picture), Keep::Bytes);
+        assert_eq!(keep_format(8, &picture), Keep::Skip, "the DIB comes back from the DIBV5");
+        assert_eq!(keep_format(8, &[8, 2]), Keep::Bytes);
+        assert_eq!(keep_format(2, &picture), Keep::Skip, "a bitmap handle is not memory");
+        assert_eq!(keep_format(9, &picture), Keep::Skip);
+        assert_eq!(keep_format(14, &[14, 3]), Keep::Metafile);
+        assert_eq!(keep_format(3, &[14, 3]), Keep::Skip);
+        assert_eq!(keep_format(15, &[15]), Keep::Bytes, "files (CF_HDROP)");
+        for private in [0x80, 0x82, 0x200, 0x2FF, 0x300, 0x3FF] {
+            assert_eq!(keep_format(private, &[private]), Keep::Skip, "{private:#x}");
+        }
+        assert!(must_keep(13) && must_keep(8) && must_keep(17) && must_keep(15) && must_keep(14));
+        assert!(!must_keep(16) && !must_keep(0xC123), "a locale or an app's own form may be left out");
+    }
+
+    #[test]
+    fn characters_go_by_their_own_key_and_the_rest_as_packets() {
+        let key = |vk, flags| Record::Key { vk, scan: 0, flags };
+        assert_eq!(char_records('a', Some((0x41, false))), vec![key(0x41, 0), key(0x41, KEYEVENTF_KEYUP)]);
+        assert_eq!(
+            char_records('A', Some((0x41, true))),
+            vec![key(VK_LSHIFT, 0), key(0x41, 0), key(0x41, KEYEVENTF_KEYUP), key(VK_LSHIFT, KEYEVENTF_KEYUP)]
+        );
+        assert_eq!(
+            char_records('\n', None),
+            vec![key(VK_LSHIFT, 0), key(VK_RETURN, 0), key(VK_RETURN, KEYEVENTF_KEYUP), key(VK_LSHIFT, KEYEVENTF_KEYUP)],
+            "a new line never sends a chat message"
+        );
+        assert_eq!(char_records('\t', None), vec![key(VK_TAB, 0), key(VK_TAB, KEYEVENTF_KEYUP)]);
+        assert!(char_records('\u{8}', Some((0x08, false))).is_empty(), "no backspace from text");
+        let packet = |unit, up: bool| Record::Key {
+            vk: 0,
+            scan: unit,
+            flags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 },
+        };
+        assert_eq!(char_records('ã', None), vec![packet(0xE3, false), packet(0xE3, true)]);
+        assert_eq!(packet_records('l'), vec![packet(0x6C, false), packet(0x6C, true)], "never the L key");
+        assert!(!locks_the_computer(&[0x5B], &packet_records('l')), "typed with the Windows key held");
+        assert_eq!(
+            char_records('😀', None),
+            vec![packet(0xD83D, false), packet(0xD83D, true), packet(0xDE00, false), packet(0xDE00, true)]
+        );
     }
 
     #[test]

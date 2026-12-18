@@ -24,6 +24,20 @@ def test_cut_off_quoted_text_is_rejected():
     assert cmd("say don't stop").args == {"text": "don't stop"}
 
 
+def test_a_reply_cut_inside_a_long_type_line_says_how_to_fit():
+    p = LineParser(width=1280, height=800)
+    long = "Pesquisei mais na internet e descobri " * 60
+    assert [c.verb for c in p.feed('click 10 20\ntype "' + long)] == ["click"]
+    [cut] = p.flush()
+    assert isinstance(cut, Rejected) and cut.index == 1
+    assert "length limit" in cut.reason and "at most 1000 characters" in cut.reason
+    assert len(cut.raw) < 100, "the feedback quotes the start of the line, not all of it"
+    # A line that only forgot its closing quote, mid-reply, keeps the usual reason.
+    p = LineParser(width=1280, height=800)
+    [bad] = p.feed('type "oops\n')
+    assert bad.reason == "unterminated quoted string"
+
+
 def test_basic_verbs():
     assert cmd("move 10 20").args == {"x": 10, "y": 20}
     assert cmd("click 5 6").args == {"x": 5, "y": 6, "button": "left", "count": 1}

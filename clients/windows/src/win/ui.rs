@@ -60,6 +60,7 @@ use crate::app::brain::Launcher;
 use crate::app::drop::{self, Button, Model, Out, P, Rect, State, Style};
 use crate::app::settings::Settings;
 use crate::app::text::{self, Text};
+use crate::app::update;
 use crate::app::voice::{self, Empty};
 use crate::app::worker::{self, Ask, Cmd, Ev, Fly, Input, Outcome, Parts};
 
@@ -777,18 +778,43 @@ fn report_panics() {
     }));
 }
 
+/// How long a running older version has to quit (it stops its brain first).
+const REPLACE_WAIT_MS: u32 = 10_000;
+
+/// When the app running (its host window `host`) is another exe, ask it to
+/// quit, as Quit in its menu does, and wait for it to end. True once it has:
+/// this start goes on in its place.
+fn replace_running(host: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(host, Some(&mut pid)) };
+    let read = |path: Option<PathBuf>| path.and_then(|p| std::fs::read(p).ok());
+    let running = read(proc::exe_path(pid));
+    let this = read(std::env::current_exe().ok());
+    if pid == 0 || !update::replaces(running.as_deref(), this.as_deref()) {
+        return false;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    proc::wait_for_exit(pid, REPLACE_WAIT_MS)
+}
+
 /// Run the app until the user quits it. `pack` is the brain packed at build
 /// time (see build.rs). Returns the process's exit code.
 pub fn run(pack: &'static [u8]) -> i32 {
     report_panics();
     unsafe {
-        // One app per user session: a second start tells the first.
+        // One app per user session: a second start of the same exe tells
+        // the first; a different exe (a new version) replaces it.
         let mutex = CreateMutexW(None, false, w!("Local\\Freefall.Drop"));
         if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(HOST, PCWSTR::null()) {
-                let _ = PostMessageW(Some(h), WM_AGAIN, WPARAM(0), LPARAM(0));
+            let host = FindWindowW(HOST, PCWSTR::null()).ok();
+            if !host.is_some_and(replace_running) {
+                if let Some(h) = host {
+                    let _ = PostMessageW(Some(h), WM_AGAIN, WPARAM(0), LPARAM(0));
+                }
+                return 0;
             }
-            return 0;
         }
         std::mem::forget(mutex);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

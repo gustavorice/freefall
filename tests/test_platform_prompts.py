@@ -74,6 +74,8 @@ def test_windows_bound_to_no_app_drives_the_pointer_and_keys_and_opens_by_name(s
     # No Mac words, no Mac keys, and nothing the client cannot do.
     for absent in ("macOS", "Mac", "Spotlight", "cmd+", "\\n for newline", "hold mouse", "menu bar (in drive"):
         assert absent not in prompt
+    # Text is pasted whole, new lines included: Enter is for submitting.
+    assert "all at once; \\n for a new line; press enter to submit" in prompt
     assert ("0-1000 grid" in prompt) == (space == NORM1000)
     # The examples it gives are lines the parser takes.
     lines = parse_all(
@@ -88,3 +90,10 @@ def test_windows_bound_to_no_app_drives_the_pointer_and_keys_and_opens_by_name(s
     assert '\nopen "name"' not in system_prompt(space, platform="windows")
     assert system_prompt(space, platform="linux", whole_screen=True) == system_prompt(space, platform="linux")
     assert system_prompt(space, whole_screen=True) == system_prompt(space)
+
+
+@pytest.mark.parametrize("platform", [None, "linux", "windows"])
+@pytest.mark.parametrize("whole_screen", [False, True])
+def test_long_text_is_typed_in_parts_that_fit_a_reply(platform, whole_screen):
+    prompt = system_prompt(PIXELS, platform=platform, whole_screen=whole_screen)
+    assert "in parts of at most 1000 characters, one type line per turn" in prompt

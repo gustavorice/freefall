@@ -37,6 +37,7 @@ How to work:
 - Start with the single most useful command immediately; speed matters (a task of many steps starts with its task add lines).
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- A reply has room for about 1500 characters. Write long text (a letter, a story, notes) in parts of at most 1000 characters, one type line per turn, each part going on exactly where the screenshot shows the last one ended, until it is all written.
 - Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return.
 - Click the center of targets. Never guess coordinates outside the screenshot.
@@ -154,7 +155,7 @@ WINDOWS_POINT_PROMPT = LINUX_POINT_PROMPT
 WINDOWS_DRIVE_PROMPT = _edited(SYSTEM_PROMPT, [
     ("operates a macOS computer", "operates a Windows computer"),
     ('type "text"               (types into the focused field; \\n for newline)\n',
-     'type "text"               (types into the focused field; press enter for a new line or to submit)\n'),
+     'type "text"               (types into the focused field all at once; \\n for a new line; press enter to submit)\n'),
     ("press KEY[+KEY]           (e.g. press cmd+l, press return, press cmd+shift+t)\n",
      "press KEY[+KEY]           (e.g. press ctrl+l, press enter, press ctrl+shift+t, press win)\n"),
     ("hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)\n",

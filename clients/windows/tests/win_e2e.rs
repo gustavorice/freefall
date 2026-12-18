@@ -45,16 +45,21 @@ use freefall_windows::win::hooks::{self, InputMonitor};
 use freefall_windows::win::open::WinOpener;
 use freefall_windows::win::screen::{self, Screen, TopLevel, top_levels};
 use windows::Win32::Foundation::{HANDLE, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CloseEnhMetaFile, CreateEnhMetaFileW};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_ESCAPE, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetDlgItem, GetWindowRect, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, GetCursorPos, GetDlgItem, GetWindowRect, HWND_MESSAGE, PostMessageW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE,
+};
 use windows::core::{s, w};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -159,11 +164,10 @@ fn drive_mode(apps: &mut Apps) {
     assert!(seen.iter().any(|e| e.kind == UserEventKind::MouseDown), "{seen:?}");
     assert!(seen.iter().filter(|e| e.kind != UserEventKind::MouseMove).all(|e| e.tag == EVENT_TAG), "{seen:?}");
 
-    // Text goes in with one paste, and what the user had copied is put back
-    // after. With files (or a picture) copied, it goes key by key and they
-    // stay on the clipboard.
-    let mine = keys::clipboard_units("copiado pelo usuário");
-    clip::set_text(&mine).unwrap();
+    // Text goes in with one paste, and whatever the user had copied (text,
+    // files, a picture, an app's own forms) is put back after. While another
+    // app holds the clipboard, it goes key by key instead.
+    clip::set_text(&keys::clipboard_units("copiado pelo usuário")).unwrap();
     let retype = |text: &str| {
         let mut events = click(field);
         for (key, up) in [("home", false), ("home", true), ("shift", false), ("end", false), ("end", true), ("shift", true)] {
@@ -180,12 +184,66 @@ fn drive_mode(apps: &mut Apps) {
     assert!(app.said("search modo ação ✓, sem pressa"), "pasted over the selection");
     assert!(changes() >= before + 2, "it went through the clipboard and back");
     assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
-    assert_eq!(clip::before(), Ok(Some(clip::Before::Text(mine))), "the user's text is back");
-    files_on_clipboard();
+    assert_eq!(clipboard_text().as_deref(), Some("copiado pelo usuário"), "the user's text is back");
+
+    let (png, files, dib) = (register("PNG"), dropfiles(), tiny_dib());
+    copy_files_and_picture(&files, &dib, png);
+    let saved = clip::save().unwrap().formats();
+    assert!(saved.contains(&15) && saved.contains(&png) && saved.contains(&14), "{saved:?}");
+    assert!(saved.contains(&8) || saved.contains(&17), "the picture, once: {saved:?}");
     let before = changes();
-    assert_eq!(d.post(&retype("tecla a tecla")), Ok("sendinput"));
-    assert!(app.said("search tecla a tecla"), "typed key by key");
-    assert_eq!((changes(), clip::before()), (before, Ok(None)), "the copied files are untouched");
+    assert_eq!(d.post(&retype("colado com arquivos e imagem copiados")), Ok("sendinput"));
+    assert!(app.said("search colado com arquivos e imagem copiados"), "pasted, though files were copied");
+    assert!(changes() > before, "through the clipboard");
+    assert!(clipboard(15).is_some_and(|b| b.starts_with(&files)), "the copied file is back");
+    assert!(clipboard(png).is_some_and(|b| b.starts_with(b"\x89PNG fake")), "and the app's own form");
+    let has = |f: u32| unsafe { IsClipboardFormatAvailable(f) }.is_ok();
+    assert!(has(8) && has(14), "and the picture, as a DIB and as a metafile");
+    assert_eq!(clipboard_text(), None, "the pasted text is gone from the clipboard");
+
+    // Key by key, a character goes by its own key on the layout (US here),
+    // with Shift when it needs it; dead keys and letters with no key of
+    // their own go as Unicode packets.
+    assert_eq!(drive::key_for('a'), Some((0x41, false)));
+    assert_eq!(drive::key_for('A'), Some((0x41, true)));
+    assert_eq!(drive::key_for('"'), Some((0xDE, true)), "VK_OEM_7 with Shift");
+    assert_eq!(drive::key_for('ã'), None);
+    assert_eq!(drive::key_for('\n'), None, "a new line is Shift+Return, from keys::char_records");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (holding, held) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || unsafe {
+        // Opened by a window: Wine, unlike Windows, lets two threads open
+        // the clipboard at once when neither names a window.
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("another app"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        OpenClipboard(Some(window)).unwrap();
+        holding.send(()).unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(30));
+        let _ = CloseClipboard();
+        let _ = DestroyWindow(window);
+    });
+    held.recv().unwrap();
+    let before = changes();
+    let typed = "Tecla a tecla: ação, 100% \"certo\"!";
+    let result = d.post(&retype(typed));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(result, Ok("sendinput"));
+    assert!(app.said(&format!("search {typed}")), "typed key by key, accents as packets");
+    assert_eq!(changes(), before, "the clipboard another app held is untouched");
 
     // `hold shift` stays down until it is released, or everything is let go.
     assert_eq!(d.post(&[PlannedEvent::KeyDown { key: "shift".into() }]), Ok("sendinput"));
@@ -206,20 +264,77 @@ fn drive_mode(apps: &mut Apps) {
     drop(monitor);
 }
 
-/// One copied file on the clipboard (CF_HDROP), as Explorer leaves it.
-fn files_on_clipboard() {
-    // DROPFILES: the file list at byte 20, wide characters.
+/// One copied file (CF_HDROP), as Explorer leaves it: DROPFILES, the file
+/// list at byte 20, wide characters.
+fn dropfiles() -> Vec<u8> {
     let mut bytes = vec![20u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
     bytes.extend("C:\\a.txt\0\0".encode_utf16().flat_map(u16::to_le_bytes));
-    unsafe {
-        OpenClipboard(None).unwrap();
-        EmptyClipboard().unwrap();
+    bytes
+}
+
+/// A 2x2 picture (CF_DIB): BITMAPINFOHEADER, 24 bits, rows of 8 bytes.
+fn tiny_dib() -> Vec<u8> {
+    let mut dib = Vec::new();
+    for v in [40u32, 2, 2] {
+        dib.extend(v.to_le_bytes());
+    }
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(24u16.to_le_bytes());
+    dib.extend([0u8; 24]);
+    dib.extend([0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0]);
+    dib
+}
+
+fn register(name: &str) -> u32 {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe { RegisterClipboardFormatW(windows::core::PCWSTR(wide.as_ptr())) }
+}
+
+/// Copied files and a picture, as a DIB, an enhanced metafile and an app's
+/// own PNG form, on the clipboard together.
+fn copy_files_and_picture(files: &[u8], dib: &[u8], png: u32) {
+    let global = |bytes: &[u8]| unsafe {
         let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(g) as *mut u8, bytes.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(15, Some(HANDLE(g.0))).unwrap();
+        Some(HANDLE(g.0))
+    };
+    unsafe {
+        OpenClipboard(None).unwrap();
+        EmptyClipboard().unwrap();
+        SetClipboardData(15, global(files)).unwrap();
+        SetClipboardData(8, global(dib)).unwrap();
+        SetClipboardData(png, global(b"\x89PNG fake")).unwrap();
+        let dc = CreateEnhMetaFileW(None, windows::core::PCWSTR::null(), None, windows::core::PCWSTR::null());
+        let emf = CloseEnhMetaFile(dc);
+        SetClipboardData(14, Some(HANDLE(emf.0))).unwrap();
         CloseClipboard().unwrap();
     }
+}
+
+/// The bytes of `format` on the clipboard.
+fn clipboard(format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let bytes = GetClipboardData(format).ok().and_then(|h| {
+            let g = windows::Win32::Foundation::HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u8;
+            (!p.is_null()).then(|| {
+                let b = std::slice::from_raw_parts(p, GlobalSize(g)).to_vec();
+                let _ = GlobalUnlock(g);
+                b
+            })
+        });
+        let _ = CloseClipboard();
+        bytes
+    }
+}
+
+/// The clipboard's Unicode text, up to its closing NUL.
+fn clipboard_text() -> Option<String> {
+    let bytes = clipboard(13)?;
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+    String::from_utf16(&units).ok()
 }
 
 /// Every process the test starts, ended when this drops.

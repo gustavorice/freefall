@@ -160,6 +160,15 @@ def _unquote(text: str) -> str:
     return s
 
 
+CUT_OFF = ("the reply ended inside this line, at its length limit, so none of it ran; write long text in parts of"
+           " at most 1000 characters, one type line per turn, each going on where the last one ended")
+
+
+def _short(raw: str, keep: int = 80) -> str:
+    """A long line, shortened for the model's feedback."""
+    return raw if len(raw) <= keep else raw[:keep] + "..."
+
+
 def _unterminated_quote(text: str) -> bool:
     """True when `text` opens a quote that never closes (a cut-off line)."""
     s = text.strip()
@@ -615,7 +624,14 @@ class LineParser:
 
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
-        return self._line(line) if line.strip() else []
+        parsed = self._line(line) if line.strip() else []
+        # A quote still open where the reply ends: the reply was cut at its
+        # length limit (a long type line), and the model is told how to fit.
+        return [
+            Rejected(raw=_short(p.raw), reason=CUT_OFF, index=p.index)
+            if isinstance(p, Rejected) and p.reason == "unterminated quoted string" else p
+            for p in parsed
+        ]
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()
