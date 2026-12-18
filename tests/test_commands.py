@@ -1,6 +1,4 @@
-import pytest
-
-from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line, wire_line
+from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line
 
 
 def cmd(line, **kw):
@@ -102,41 +100,7 @@ def test_incremental_parser_emits_only_complete_lines():
 
 
 def test_code_fences_and_flush():
-    text = "```\nclick 1 2\npress return\n```\ndone \"ok\""
+    text = '```\nclick 1 2\npress return\n```\ndone "ok"'
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
-
-
-# The Windows and Linux clients read only the canonical form of a line
-# (clients/core/src/lines.rs, `the_brains_canonical_lines_parse` there).
-@pytest.mark.parametrize(
-    "written, sent",
-    [
-        ("open YouTube", 'open "YouTube"'),
-        ("open 'Bloco de Notas'", 'open "Bloco de Notas"'),
-        ('Open "youtube.com"', 'open "youtube.com"'),
-        ("Press Enter", "press return"),
-        ("press cmd + shift + t", "press cmd+shift+t"),
-        ("press ctrl+l", "press control+l"),
-        ("press win", "press cmd"),
-        ("press Alt+Tab", "press option+tab"),
-        ('type: "hi"', 'type "hi"'),
-        ("type 'say \"hi\"'", 'type "say \\"hi\\""'),
-        ("click(10, 20)", "click 10 20"),
-        ("click 10, 20", "click 10 20"),
-        ("rightclick 5 6", "click 5 6 right"),
-        ("click 5 6 x2", "click 5 6 x2"),
-        ("hold Ctrl", "hold control"),
-        ("release shift", "release shift"),
-        ("double 3 4", "double 3 4"),
-        ("drag 1 2 3 4", "drag 1 2 3 4"),
-        ("scroll 10 20 0 240", "scroll 10 20 0 240"),
-        ("wait 500", "wait 500"),
-        ('done "ok"', 'done "ok"'),
-    ],
-)
-def test_wire_line_sends_the_canonical_form(written, sent):
-    cmd = parse_line(written)
-    assert isinstance(cmd, Command), cmd
-    assert wire_line(cmd) == sent

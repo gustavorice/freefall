@@ -1,4 +1,5 @@
 """Anthropic Messages API (streaming SSE) over httpx."""
+
 from __future__ import annotations
 
 import re
@@ -96,12 +97,23 @@ class AnthropicProvider:
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens, effort)
         async for ev in sse_json(
-            f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+            f"{self.base_url}/messages",
+            headers=headers,
+            payload=payload,
+            timing=self.timing,
+            base_url=self.base_url,
+            model_spec=self.name,
         ):
             kind = ev.get("type")
             if kind == "content_block_delta":
-                delta = ev.get("delta", {})
-                text = delta.get("text") if delta.get("type") == "text_delta" else None
+                delta = ev.get("delta")
+                if not isinstance(delta, dict):
+                    raise ProviderError("Anthropic sent an invalid content block delta")
+                if delta.get("type") != "text_delta":
+                    continue
+                text = delta.get("text")
+                if not isinstance(text, str):
+                    raise ProviderError("Anthropic sent an invalid content block delta")
                 if text:
                     self.timing.mark_token()
                     yield text
@@ -110,8 +122,11 @@ class AnthropicProvider:
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
-                if ev.get("delta", {}).get("stop_reason") == "refusal":
+                delta = ev.get("delta") or {}
+                if delta.get("stop_reason") == "refusal":
                     raise ProviderError("Claude declined this step (refusal); try rewording the task or another model")
+                if delta.get("stop_reason") == "max_tokens":
+                    self.timing.truncated = True
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":

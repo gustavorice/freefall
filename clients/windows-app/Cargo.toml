@@ -1,0 +1,46 @@
+[package]
+name = "freefall-windows-app"
+description = "The Freefall app for Windows: the Drop companion, push to talk, Drive mode, open by name, Settings, the brain packed inside"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The app people run: the Drop in its corner, push to talk, no console, the
+# brain packed inside (build.rs).
+[[bin]]
+name = "freefall-app"
+path = "app/main.rs"
+test = false
+
+# The Win32 app the end-to-end test drives (tests/win_e2e.rs). Built only with
+# the feature, so release builds never contain it.
+[[bin]]
+name = "freefall-app-fixture"
+path = "fixture/main.rs"
+test = false
+required-features = ["e2e-fixture"]
+
+# One session from a terminal with the app's own backends, for the end-to-end
+# test's whole sessions (dry-run and background). Built only with the feature.
+[[bin]]
+name = "freefall-app-session"
+path = "session/main.rs"
+test = false
+required-features = ["e2e-fixture"]
+
+[features]
+e2e-fixture = []
+
+[dependencies]
+freefall-client-core.workspace = true
+
+# The app's tests read the client's events as the brain would (already pinned
+# in the workspace for the core).
+[dev-dependencies]
+serde_json.workspace = true
+
+# Pinned exactly in the workspace Cargo.toml (not the console client's version).
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

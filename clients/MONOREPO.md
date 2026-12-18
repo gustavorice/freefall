@@ -12,7 +12,11 @@ src/freefall/          Python brain
 tests/                     brain tests
 app/                       macOS client (Swift app, headless client, FixtureApp)
 clients/
-  core/                    Rust: protocol, session, safety, privacy, fakes (Windows and Linux)
+  protocol/                Rust: the wire contract (events, envelope, payloads) for clients and the Rust brain
+  core/                    Rust: session, safety, privacy, fakes (Windows and Linux); re-exports protocol
+  brain/pycompat/          Rust brain: how Python's str and re read text (generated tables, pattern translator)
+  brain/gate/              Rust brain, phase 1: the safety gate's deny and key-combination rules
+  brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
   linux/                   Rust: Linux backends and the freefall-linux binary
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
@@ -33,17 +37,17 @@ The brain and the macOS client will later move to `brain/` and
 |---|---|---|
 | Brain | `make venv` | `make test-brain` |
 | macOS client | `make app` | `make test-macos` |
-| Windows client | `make build-clients` | `make test-windows` |
-| Linux client | `make build-clients` | `make test-linux` |
-| Linux client on a real X server | | `make test-linux-e2e` (Xvfb, AT-SPI and GTK 3 fixture apps; Linux only) |
+| Windows client | `make build-clients` | `make test-windows`; `make check-windows` type-checks the real backends from any OS |
+| Windows app (`freefall-app.exe`) | `make build-windows-exe` (from Linux or macOS, mingw-w64) | `make test-windows`; the app's end-to-end test runs on a Windows desktop or under Wine (`clients/README.md`) |
+| Linux client | `make build-clients`, `make appimage-linux` (Linux) | `make test-linux`, `make check-linux` (type-check for Linux from any OS), `make e2e-linux` (Linux: Xvfb, at-spi2-core, GTK) |
 | All Rust clients | | `make test-clients` (adds end-to-end runs against the real brain with the fake model) |
 | Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
 | Everything | | `make test-all` |
 
 Every client test runs on any OS. The OS seams (capture, accessibility,
-input, process identity) have fakes that never capture the real screen or
-touch the real pointer or keyboard. The Linux end-to-end test is the
-exception: it runs the real backends, on a private Xvfb it starts and stops.
+input, process identity) have fakes that never
+capture the real screen or touch the real pointer or keyboard. The Linux
+backends themselves are described in `clients/README.md`.
 
 Try a client against a local brain with the fakes:
 
@@ -67,7 +71,8 @@ The brain stays Python and ships inside each installer.
 
 ## Rules every client keeps
 
-- Dry-run is the default mode: plan every event, post nothing.
+- Dry-run is the default mode: plan every event, post nothing. Guide mode
+  explains, points and draws; the client refuses every acting command itself.
 - Full-screen capture is the default. Private mode binds the session to one
   app instance (pid plus process start time) and fails closed: no window
   means no frame, and a frame from anything else, or after the process exits
@@ -76,49 +81,47 @@ The brain stays Python and ships inside each installer.
   everything under them are never read or listed. Another app's name never
   goes to the brain.
 - Esc twice stops everything. A client without UI denies every confirmation.
+- Guide mode never acts: the client refuses every input-posting line itself.
+- `session.create` names the client's `platform` (macos, windows, linux), so
+  the brain plans ctrl shortcuts on Windows and Linux.
 - The brain listens on loopback only.
 
 ## Help wanted: first tasks
 
-Windows, in order (what works and its limits are in `README.md`):
+Windows: all six steps below are built (`clients/windows/README.md`). The
+Windows API code type-checks from any OS and runs on the `windows-latest`
+CI runner; reports from real Windows machines are welcome.
 
-1. Done: process identity (OpenProcess plus GetProcessTimes) and the
-   top-level window list (visible, not cloaked).
-2. Done with GDI: BitBlt of the monitor for full screen; for Private mode
-   each target window draws itself (PrintWindow with its DWM content),
-   composited and masked. Next: Windows.Graphics.Capture, one item per
-   target window, for apps PrintWindow cannot draw.
-3. Done: accessibility with UI Automation on the target's windows, one cache
-   request per window, then `uia::to_ax`.
-4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
-   ExpandCollapse and ValuePattern, the default button for return. Focus is
-   virtual: SetFocus would raise the window and take the user's keyboard.
-5. Done: low-level hooks for Esc twice and user takeover. Drive mode only:
-   `keys::records` to SendInput, refused while the user holds a modifier.
-6. Done: a Win32 fixture app with an end-to-end test, in CI. Next: an MSI
-   with the brain.
+The Windows app (`freefall-app.exe`: the Drop companion, push to talk, Drive
+mode, open by name, Settings, the brain packed inside) is described in
+`clients/README.md`.
 
-Linux, in order (X11 works: what it does and its limits are in
-`README.md`):
+Windows, in order:
 
-1. Done: X11. The window list (the XRes client pid, else `_NET_WM_PID`, plus
-   the /proc start time), full-screen capture from the root window, Private
-   mode from the target's windows only (their Composite pixmaps under a
-   compositing window manager, else the screen with other apps painted
-   black).
-2. Done: accessibility over AT-SPI, only the application whose pid is the
-   target, then `atspi::to_ax`.
-3. Done: act without the pointer with Action and EditableText. Focus is
-   virtual: Component.GrabFocus would raise the window and take the user's
-   keyboard.
+1. Process identity (OpenProcess plus GetProcessTimes) and the top-level
+   window list (visible, not cloaked).
+2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
+   per target window for Private mode, D3D11 readback, JPEG.
+3. Accessibility with UI Automation on the target's windows, one cache
+   request, then `uia::to_ax`.
+4. Act without the pointer: InvokePattern, ValuePattern, SetFocus.
+5. Drive mode only: `keys::records` to SendInput, refused while the user holds
+   a modifier; low-level hooks for Esc twice and user takeover.
+6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+
+Linux, in order (all six are built; the end-to-end job is their first run on
+real Linux, see `clients/README.md`):
+
+1. X11: the window list (`_NET_WM_PID` plus the /proc start time), full-screen
+   capture from the root window, Private mode from the target's windows only.
+2. Accessibility over AT-SPI, only the application whose pid is the target,
+   then `atspi::to_ax`.
+3. Act without the pointer: Action, EditableText, Component.GrabFocus.
 4. Wayland: the ScreenCast portal (monitor or window source) with PipeWire,
    and the RemoteDesktop portal for drive mode.
-5. Esc twice: done on X11 (XInput2 raw events); the GlobalShortcuts portal on
-   Wayland.
-6. Done: an end-to-end test with Xvfb, at-spi2-core and GTK fixture apps, in
-   CI. Next: an AppImage with the brain.
-7. Drive mode on X11 with XTest, once the safety gate knows Linux shortcuts
-   (its confirm and safe key lists are the Mac's).
+5. Esc twice: XInput2 on X11, the GlobalShortcuts portal on Wayland.
+6. An end-to-end test with Xvfb, at-spi2-core and a GTK fixture app, then an
+   AppImage with the brain.
 
 ## Credit
 

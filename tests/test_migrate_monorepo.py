@@ -26,7 +26,7 @@ def load():
 def before_move(mod, rel: str) -> str:
     for src, dst in mod.MOVES:
         if rel.startswith(dst + "/"):
-            return src + rel[len(dst):]
+            return src + rel[len(dst) :]
     return rel
 
 
@@ -42,7 +42,7 @@ def test_every_edit_finds_its_file_and_text():
         p = ROOT / before_move(mod, rel)
         if not p.is_file():
             missing.append(f"{rel}: no file")
-        elif old not in p.read_text():
+        elif old not in p.read_text(encoding="utf-8"):
             missing.append(f"{rel}: {old!r}")
         assert old != new, rel
     assert not missing, missing

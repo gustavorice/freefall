@@ -28,11 +28,15 @@ pub fn gesture(events: &[PlannedEvent], os: &str) -> Result<Gesture, String> {
     use PlannedEvent::*;
     match events {
         [MouseMove { .. }] => Ok(Gesture::Move),
-        [MouseMove { x, y }, MouseDown { button: Button::Left }, MouseUp { button: Button::Left }] => {
-            Ok(Gesture::Click { x: *x, y: *y })
-        }
+        [
+            MouseMove { x, y },
+            MouseDown { button: Button::Left },
+            MouseUp { button: Button::Left },
+        ] => Ok(Gesture::Click { x: *x, y: *y }),
         [Unicode { text }] => Ok(Gesture::Type(text.clone())),
-        [KeyDown { key: a }, KeyUp { key: b }] if a == b && matches!(a.as_str(), "return" | "enter") => Ok(Gesture::Confirm),
+        [KeyDown { key: a }, KeyUp { key: b }] if a == b && matches!(a.as_str(), "return" | "enter") => {
+            Ok(Gesture::Confirm)
+        }
         _ => {
             // Display never shows typed text: a refusal cannot leak it.
             let what: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -48,14 +52,35 @@ pub fn gesture(events: &[PlannedEvent], os: &str) -> Result<Gesture, String> {
 /// What identifies an element between the tree read and the action on it:
 /// role, title, label, placeholder, id and rect in frame pixels. The element
 /// table's `x y w h` are the node's rect exactly.
-pub type ElementKey = (String, Option<String>, Option<String>, Option<String>, Option<String>, [i64; 4]);
+pub type ElementKey = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    [i64; 4],
+);
 
 pub fn key_of_node(n: &AxNode) -> ElementKey {
-    (n.role.clone(), n.title.clone(), n.label.clone(), n.placeholder.clone(), n.id.clone(), n.rect)
+    (
+        n.role.clone(),
+        n.title.clone(),
+        n.label.clone(),
+        n.placeholder.clone(),
+        n.id.clone(),
+        n.rect,
+    )
 }
 
 pub fn key_of_element(e: &AxElement) -> ElementKey {
-    (e.role.clone(), e.title.clone(), e.label.clone(), e.placeholder.clone(), e.id.clone(), [e.x, e.y, e.w, e.h])
+    (
+        e.role.clone(),
+        e.title.clone(),
+        e.label.clone(),
+        e.placeholder.clone(),
+        e.id.clone(),
+        [e.x, e.y, e.w, e.h],
+    )
 }
 
 /// A screen rectangle `[x, y, w, h]` in pixels of the frame that shows
@@ -68,7 +93,10 @@ pub fn to_frame(e: [i32; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
     let (sx, sy) = (frame[0] as f64 / region[2], frame[1] as f64 / region[3]);
     let px = |v: f64, o: f64, s: f64| ((v - o) * s).round() as i64;
     let (x0, y0) = (px(e[0] as f64, region[0], sx), px(e[1] as f64, region[1], sy));
-    let (x1, y1) = (px(e[0] as f64 + e[2] as f64, region[0], sx), px(e[1] as f64 + e[3] as f64, region[1], sy));
+    let (x1, y1) = (
+        px(e[0] as f64 + e[2] as f64, region[0], sx),
+        px(e[1] as f64 + e[3] as f64, region[1], sy),
+    );
     [x0, y0, x1 - x0, y1 - y0]
 }
 
@@ -78,7 +106,10 @@ mod tests {
     use crate::lines::parse;
     use crate::plan::{Mapping, plan};
 
-    const MAP: Mapping = Mapping { region: [100.0, 50.0, 640.0, 400.0], frame: [1280, 800] };
+    const MAP: Mapping = Mapping {
+        region: [100.0, 50.0, 640.0, 400.0],
+        frame: [1280, 800],
+    };
 
     fn of(line: &str) -> Result<Gesture, String> {
         gesture(&plan(&parse(line).unwrap(), &MAP).unwrap(), "Linux")
@@ -91,11 +122,22 @@ mod tests {
         assert_eq!(of(r#"type "héllo""#), Ok(Gesture::Type("héllo".into())));
         assert_eq!(of("press return"), Ok(Gesture::Confirm));
         assert_eq!(of("press enter"), Ok(Gesture::Confirm));
-        for refused in ["double 10 10", "click 10 10 right", "scroll 10 10 0 -3", "drag 1 1 5 5", "press ctrl+a", "press tab", "hold shift"] {
+        for refused in [
+            "double 10 10",
+            "click 10 10 right",
+            "scroll 10 10 0 -3",
+            "drag 1 1 5 5",
+            "press ctrl+a",
+            "press tab",
+            "hold shift",
+        ] {
             let e = of(refused).unwrap_err();
             assert!(e.starts_with("bad_command: background mode on Linux"), "{refused}: {e}");
         }
-        let two = [PlannedEvent::Unicode { text: "pw".into() }, PlannedEvent::Unicode { text: "x".into() }];
+        let two = [
+            PlannedEvent::Unicode { text: "pw".into() },
+            PlannedEvent::Unicode { text: "x".into() },
+        ];
         let e = gesture(&two, "Windows").unwrap_err();
         assert!(e.starts_with("bad_command: background mode on Windows"), "{e}");
         // Refusals never repeat typed text.
@@ -115,6 +157,7 @@ mod tests {
             value: None,
             enabled: true,
             secure: false,
+            dialog: false,
             owner: Some(app),
             rect: [10, 20, 30, 40],
             children: Vec::new(),

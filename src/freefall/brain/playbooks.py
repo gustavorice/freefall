@@ -7,6 +7,7 @@ the planner's context, every turn, for the requests it matches. It is worded
 as a condition ("only if the user asks to..."), so a request that matches by
 accident ("otimiza esse texto") loses nothing.
 """
+
 from __future__ import annotations
 
 import re

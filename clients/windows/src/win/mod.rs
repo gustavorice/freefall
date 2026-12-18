@@ -1,88 +1,55 @@
-//! The Windows backends: Win32 and GDI for the window list and capture, UI
-//! Automation for the element tree and background mode, low-level hooks for
-//! Esc twice. Coordinates are physical pixels everywhere: the process is
-//! per-monitor DPI aware, so global points and pixels are the same.
+//! The real Windows backends. Compiled on Windows only; every decision they
+//! make lives in the OS-neutral modules next to this one, tested on any OS.
 
-pub mod automation;
-pub mod clip;
-pub mod cred;
-pub mod drive;
-pub mod glyphs;
-pub mod hooks;
-pub mod job;
-pub mod mic;
-pub mod open;
-pub mod overlay;
-pub mod proc;
-pub mod screen;
-pub mod settings_ui;
-pub mod tray;
-pub mod ui;
+pub mod ax;
+pub mod capture;
+pub mod input;
+pub mod jpeg;
+pub mod monitor;
+pub mod probe;
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use freefall_client_core::backend::{Backends, Input, Monitor};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
-/// Once per thread that uses the backends, before any window or COM call:
-/// physical pixels everywhere (per-monitor DPI awareness), and COM for UI
-/// Automation.
+use crate::winlist;
+
+/// Once per process, on the thread that runs the session: per-monitor DPI
+/// awareness (every coordinate is a physical pixel) and a COM apartment.
 pub fn init() -> Result<(), String> {
+    // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
-        // Fails when already set (a manifest, an earlier call) or before
-        // Windows 10 1703; coordinates then follow the system DPI.
+        // Fails when already set (by a manifest): fine either way.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|e| format!("COM: {e}"))
-    }
-}
-
-/// Background mode acts through UI Automation; drive mode, which the session
-/// allows only with the user's consent, posts system input.
-pub struct WinInput {
-    uia: automation::UiaInput,
-    drive: drive::Drive,
-}
-
-impl Input for WinInput {
-    fn name(&self) -> &'static str {
-        "uia+sendinput"
-    }
-
-    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
-        match mode {
-            Mode::Drive => self.drive.post(events),
-            _ => self.uia.post(events, mode, target),
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if hr.is_err() {
+            return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
     }
-
-    fn release_all(&mut self) -> Vec<String> {
-        self.drive.release_all()
-    }
+    Ok(())
 }
 
-/// The real Windows backends: GDI capture, UI Automation, SendInput,
-/// low-level hooks, and the shell to open apps, websites and folders.
-pub fn real_backends() -> Result<Backends, String> {
-    init()?;
-    let ax = Rc::new(RefCell::new(automation::Automation::new()?));
-    let monitor = match hooks::InputMonitor::start() {
-        Ok(m) => Some(Box::new(m) as Box<dyn Monitor>),
-        Err(e) => {
-            eprintln!("freefall-windows: {e}: nothing can watch for Esc twice, so only dry-run can run");
-            None
-        }
-    };
+/// The app instance for `--private NAME`: the process of the topmost visible
+/// window whose executable is NAME.exe (a Store app's through its frame).
+/// When none matches, the error lists the windows that were considered.
+pub fn find_target(name: &str) -> Result<TargetBinding, String> {
+    winlist::find_target_in(
+        &probe::raw_windows(),
+        name,
+        &probe::memo_start_time(),
+        &probe::image_path,
+        &probe::title,
+    )
+}
+
+/// Capture, UI Automation, input and the process probe. `target` is the
+/// bound instance in Private mode; None for full screen.
+pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(screen::Screen::new()),
-        ax: Box::new(automation::UiaAx(ax.clone())),
-        input: Box::new(WinInput { uia: automation::UiaInput(ax), drive: drive::Drive::new() }),
-        probe: Box::new(proc::ProcProbe),
-        monitor,
-        open: Some(Box::new(open::WinOpener::new())),
+        capture: Box::new(capture::WinCapture::new(target)?),
+        ax: Box::new(ax::WinAx::new(background)?),
+        input: Box::new(input::WinInput::default()),
+        probe: Box::new(probe::WinProbe),
     })
 }

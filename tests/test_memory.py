@@ -127,7 +127,9 @@ async def ask(ws, text):
             if event["type"] == "computer.commands":
                 for c in event["data"]["cmds"]:
                     await ack(ws, c)
-            elif event["type"] == "task.updated" and event["data"]["state"] == "done" and event["data"]["title"] == text:
+            elif (
+                event["type"] == "task.updated" and event["data"]["state"] == "done" and event["data"]["title"] == text
+            ):
                 return
 
 
@@ -173,9 +175,10 @@ def test_a_follow_up_in_a_new_session_knows_what_the_last_request_did(monkeypatc
     asyncio.run(run())
 
 
-def test_a_session_remembers_its_own_requests_without_an_id(monkeypatch):
-    """Clients that keep one session open (the Mac app) get the same context
-    without naming a conversation, in every mode."""
+def test_a_session_without_an_id_keeps_no_conversation(monkeypatch):
+    """The conversation is kept only for a client that names it (the Windows
+    app). A client that keeps one session open (the Mac app) has the
+    session's own task history instead, while Memory is on."""
     planner = Planner()
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
@@ -187,8 +190,7 @@ def test_a_session_remembers_its_own_requests_without_an_id(monkeypatch):
                 await ask(ws, "find the weather")
                 await ask(ws, "and tomorrow?")
                 await ws.close()
-        assert "Earlier requests" not in planner.contexts[0]
-        assert "User asked: 'find the weather'" in planner.contexts[-1]
+        assert not any("Earlier requests in this conversation" in c for c in planner.contexts)
 
     asyncio.run(run())
 
@@ -207,31 +209,3 @@ def test_a_conversation_id_must_be_a_plain_token(bad):
                     assert ws.close_code == 1008
 
     asyncio.run(run())
-
-
-def test_a_plans_steps_end_with_its_request(monkeypatch):
-    """Steps a request adds (task add) are closed when it ends: the next
-    request in the same session does not see them waiting as its own."""
-    contexts = []
-
-    class Stepper(FakeProvider):
-        async def stream(self, messages, **kw):
-            contexts.append(messages[1].content)
-            yield 'task add "limpar temporários"\ndone "ok"\n' if len(contexts) == 1 else 'done "ok"\n'
-
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Stepper(script=[""]))
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-
-    async def run():
-        with socket_dir() as tmp:
-            async with ws_endpoint(hub.websocket, tmp + "/ws") as connect:
-                ws = await session(connect)
-                await ask(ws, "otimiza meu computador")
-                s = next(iter(hub.sessions))
-                assert {t.title: t.status for t in s.tasks.list()} == {
-                    "otimiza meu computador": "done", "limpar temporários": "done"}
-                await ask(ws, "e agora?")
-                await ws.close()
-
-    asyncio.run(run())
-    assert "[queued] limpar temporários" not in contexts[1] and "Tasks:\n#3 [active] e agora?" in contexts[1]

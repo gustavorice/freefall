@@ -127,15 +127,26 @@ impl Rgb {
         if width == 0 || height == 0 || width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE {
             return Err(format!("refusing a {width}x{height} canvas"));
         }
-        Ok(Rgb { width, height, data: vec![0; width as usize * height as usize * 3] })
+        Ok(Rgb {
+            width,
+            height,
+            data: vec![0; width as usize * height as usize * 3],
+        })
     }
 
     /// Decode ZPixmap data as GetImage returns it.
     pub fn from_zpixmap(data: &[u8], width: u32, height: u32, f: &PixelFormat) -> Result<Rgb, String> {
         if !matches!(f.bits_per_pixel, 24 | 32) {
-            return Err(format!("unsupported X11 pixel format: {} bits per pixel", f.bits_per_pixel));
+            return Err(format!(
+                "unsupported X11 pixel format: {} bits per pixel",
+                f.bits_per_pixel
+            ));
         }
-        let (rs, gs, bs) = (channel_shift(f.red_mask)?, channel_shift(f.green_mask)?, channel_shift(f.blue_mask)?);
+        let (rs, gs, bs) = (
+            channel_shift(f.red_mask)?,
+            channel_shift(f.green_mask)?,
+            channel_shift(f.blue_mask)?,
+        );
         let mut out = Rgb::black(width, height)?;
         let stride = f.stride(width);
         if data.len() < stride * height as usize {
@@ -169,7 +180,9 @@ impl Rgb {
         let Some((x0, y0, x1, y1)) = clip([x, y, src.width as i64, src.height as i64], self.width, self.height) else {
             return;
         };
-        let Some((cx0, cy0, cx1, cy1)) = clip(within, self.width, self.height) else { return };
+        let Some((cx0, cy0, cx1, cy1)) = clip(within, self.width, self.height) else {
+            return;
+        };
         let (x0, y0, x1, y1) = (x0.max(cx0), y0.max(cy0), x1.min(cx1), y1.min(cy1));
         if x1 <= x0 || y1 <= y0 {
             return;
@@ -206,7 +219,9 @@ impl Rgb {
 
     /// Black out one rectangle.
     pub fn black_out(&mut self, r: Rect) {
-        let Some((x0, y0, x1, y1)) = clip(r, self.width, self.height) else { return };
+        let Some((x0, y0, x1, y1)) = clip(r, self.width, self.height) else {
+            return;
+        };
         let w = self.width as usize;
         for y in y0..y1 {
             self.data[(y * w + x0) * 3..(y * w + x1) * 3].fill(0);
@@ -218,7 +233,12 @@ impl Rgb {
         if (width, height) == (self.width, self.height) {
             return self.clone();
         }
-        let (sw, sh, dw, dh) = (self.width as usize, self.height as usize, width.max(1) as usize, height.max(1) as usize);
+        let (sw, sh, dw, dh) = (
+            self.width as usize,
+            self.height as usize,
+            width.max(1) as usize,
+            height.max(1) as usize,
+        );
         let span = |i: usize, s: usize, d: usize| {
             let a = (i * s / d).min(s - 1);
             (a, ((i + 1) * s / d).clamp(a + 1, s))
@@ -246,12 +266,18 @@ impl Rgb {
                 }
             }
         }
-        Rgb { width: dw as u32, height: dh as u32, data: out }
+        Rgb {
+            width: dw as u32,
+            height: dh as u32,
+            data: out,
+        }
     }
 
     pub fn jpeg(&self, quality: u8) -> Result<Vec<u8>, String> {
         let (w, h) = (u16::try_from(self.width), u16::try_from(self.height));
-        let (Ok(w), Ok(h)) = (w, h) else { return Err("frame too large for JPEG".into()) };
+        let (Ok(w), Ok(h)) = (w, h) else {
+            return Err("frame too large for JPEG".into());
+        };
         let mut out = Vec::new();
         jpeg_encoder::Encoder::new(&mut out, quality)
             .encode(&self.data, w, h, jpeg_encoder::ColorType::Rgb)
@@ -277,7 +303,11 @@ mod tests {
     use super::*;
 
     fn solid(w: u32, h: u32, c: [u8; 3]) -> Rgb {
-        Rgb { width: w, height: h, data: c.iter().copied().cycle().take(w as usize * h as usize * 3).collect() }
+        Rgb {
+            width: w,
+            height: h,
+            data: c.iter().copied().cycle().take(w as usize * h as usize * 3).collect(),
+        }
     }
 
     #[test]
@@ -295,18 +325,33 @@ mod tests {
         let rgb = Rgb::from_zpixmap(&[0, 0, 255, 0, 255, 0, 0, 0], 2, 1, &PixelFormat::BGRX).unwrap();
         assert_eq!(rgb.data, vec![255, 0, 0, 0, 0, 255]);
         // The same pixels, big endian (X R G B).
-        let msb = PixelFormat { msb_first: true, ..PixelFormat::BGRX };
+        let msb = PixelFormat {
+            msb_first: true,
+            ..PixelFormat::BGRX
+        };
         let rgb = Rgb::from_zpixmap(&[0, 255, 0, 0, 0, 0, 0, 255], 2, 1, &msb).unwrap();
         assert_eq!(rgb.data, vec![255, 0, 0, 0, 0, 255]);
         // 24 bpp packed, rows padded to 32 bits: one green pixel per 4-byte row.
-        let packed = PixelFormat { bits_per_pixel: 24, ..PixelFormat::BGRX };
+        let packed = PixelFormat {
+            bits_per_pixel: 24,
+            ..PixelFormat::BGRX
+        };
         assert_eq!(packed.stride(1), 4);
         let rgb = Rgb::from_zpixmap(&[0, 255, 0, 9, 0, 255, 0, 9], 1, 2, &packed).unwrap();
         assert_eq!(rgb.data, vec![0, 255, 0, 0, 255, 0]);
-        assert!(Rgb::from_zpixmap(&[0; 4], 2, 1, &PixelFormat::BGRX).is_err(), "short data");
-        let wide = PixelFormat { bits_per_pixel: 16, ..PixelFormat::BGRX };
+        assert!(
+            Rgb::from_zpixmap(&[0; 4], 2, 1, &PixelFormat::BGRX).is_err(),
+            "short data"
+        );
+        let wide = PixelFormat {
+            bits_per_pixel: 16,
+            ..PixelFormat::BGRX
+        };
         assert!(Rgb::from_zpixmap(&[0; 4], 2, 1, &wide).is_err());
-        let odd = PixelFormat { red_mask: 0xf800, ..PixelFormat::BGRX };
+        let odd = PixelFormat {
+            red_mask: 0xf800,
+            ..PixelFormat::BGRX
+        };
         assert!(Rgb::from_zpixmap(&[0; 8], 2, 1, &odd).is_err());
         assert!(Rgb::black(0, 1).is_err() && Rgb::black(MAX_CANVAS_EDGE + 1, 1).is_err());
     }
@@ -321,12 +366,17 @@ mod tests {
         assert_eq!(canvas.pixel(2, 8), [0, 0, 0]);
         let mut canvas = Rgb::black(10, 10).unwrap();
         canvas.paint(&solid(10, 10, [5, 5, 5]), 0, 0, [2, 2, 3, 3]); // clipped to `within`
-        assert_eq!((canvas.pixel(2, 2), canvas.pixel(4, 4), canvas.pixel(5, 5)), ([5; 3], [5; 3], [0; 3]));
+        assert_eq!(
+            (canvas.pixel(2, 2), canvas.pixel(4, 4), canvas.pixel(5, 5)),
+            ([5; 3], [5; 3], [0; 3])
+        );
 
         let mut full = solid(10, 10, [7, 7, 7]);
         full.keep_only(&[[1, 1, 2, 2], [2, 2, 3, 1], [50, 50, 5, 5]]);
-        let kept: Vec<(u32, u32)> =
-            (0..10).flat_map(|y| (0..10).map(move |x| (x, y))).filter(|&(x, y)| full.pixel(x, y) != [0; 3]).collect();
+        let kept: Vec<(u32, u32)> = (0..10)
+            .flat_map(|y| (0..10).map(move |x| (x, y)))
+            .filter(|&(x, y)| full.pixel(x, y) != [0; 3])
+            .collect();
         assert_eq!(kept, vec![(1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (4, 2)]);
         full.black_out([0, 0, 2, 2]);
         assert_eq!(full.pixel(1, 1), [0; 3]);
@@ -335,8 +385,16 @@ mod tests {
     #[test]
     fn uncovered_parts_leave_out_every_window_above() {
         let area = |parts: &[Rect]| parts.iter().map(|r| r[2] * r[3]).sum::<i64>();
-        assert_eq!(subtract([0, 0, 10, 10], [20, 20, 5, 5]), vec![[0, 0, 10, 10]], "no overlap");
-        assert_eq!(subtract([0, 0, 10, 10], [-5, -5, 50, 50]), Vec::<Rect>::new(), "fully covered");
+        assert_eq!(
+            subtract([0, 0, 10, 10], [20, 20, 5, 5]),
+            vec![[0, 0, 10, 10]],
+            "no overlap"
+        );
+        assert_eq!(
+            subtract([0, 0, 10, 10], [-5, -5, 50, 50]),
+            Vec::<Rect>::new(),
+            "fully covered"
+        );
         let ring = subtract([0, 0, 10, 10], [3, 3, 4, 4]);
         assert_eq!((ring.len(), area(&ring)), (4, 100 - 16));
         let parts = uncovered([0, 0, 100, 100], &[[50, 0, 50, 100], [0, 50, 100, 50]]);
@@ -349,9 +407,18 @@ mod tests {
                 assert_eq!(subtract(*p, *a), vec![*p], "{p:?} overlaps {a:?}");
             }
         }
-        assert_eq!(area(&parts), 10_000 - (900 + 800 - 10 * 30) - 40 * 40, "the union of what covers it");
-        let many: Vec<Rect> = (0..100).flat_map(|i| [[i * 3, 0, 1, 1000], [0, i * 3, 1000, 1]]).collect();
-        assert!(uncovered([0, 0, 1000, 1000], &many).is_empty(), "too many pieces: treated as covered");
+        assert_eq!(
+            area(&parts),
+            10_000 - (900 + 800 - 10 * 30) - 40 * 40,
+            "the union of what covers it"
+        );
+        let many: Vec<Rect> = (0..100)
+            .flat_map(|i| [[i * 3, 0, 1, 1000], [0, i * 3, 1000, 1]])
+            .collect();
+        assert!(
+            uncovered([0, 0, 1000, 1000], &many).is_empty(),
+            "too many pieces: treated as covered"
+        );
     }
 
     #[test]
